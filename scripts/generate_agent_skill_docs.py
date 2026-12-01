@@ -18,7 +18,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 # 与对应 SKILL.md 同步维护，重新生成不能回退用户同步所需的版本。
-MOVIEPILOT_API_SKILL_VERSION = "80"
+MOVIEPILOT_API_SKILL_VERSION = "81"
 DATABASE_OPERATION_SKILL_VERSION = "20"
 
 
@@ -92,6 +92,11 @@ DATABASE_TABLE_GUIDES: dict[str, tuple[str, str, str]] = {
         "Stores inbound and outbound messages, channels, content, attachments, users, and timestamps.",
         "Paging notification history, distinguishing direction, or tracing duplicates by source.",
         "Written by messaging and notification services; clean it through the message API or retention job.",
+    ),
+    "musicartistalias": (
+        "Stores MusicBrainz artist IDs, canonical names, confirmed source-name or alias mappings, alias locale/type/primary metadata, and an optional manual display-name override.",
+        "Checking whether a previously seen music artist name already resolves to one MusicBrainz identity.",
+        "Written by optional artist-name normalization during music transfer; preserve ambiguous names and never merge identities by alias text alone. A manual display_name override applies to one MusicBrainz artist.",
     ),
     "outboxmessage": (
         "Stores externally visible side-effect intents committed atomically with business transactions.",
@@ -425,6 +430,14 @@ _OPERATION_PURPOSE_NOTES: dict[str, str] = {
 
 
 _OPERATION_FIELD_NOTES: dict[str, list[str]] = {
+    "library.latest": [
+        "- Items expose nullable `item_type`, `played`, and `unplayed_count` for the querying "
+        "account. Emby/Jellyfin/Plex Series/Season counts mean existing unwatched episodes, "
+        "never missing episodes. Movies have no episode count. Unsupported or absent state "
+        "stays unknown; do not infer watched state from library membership or default null "
+        "counts to zero. Bound-credential failures do not fall back to an administrator. "
+        "Refresh and isolate results by account, server, and item.",
+    ],
     "subscription.search": [
         "An explicit search can search and download once for a paused subscription without enabling it.",
         "State `S` stops automatic searches, including tasks already queued or waiting for site recovery;",

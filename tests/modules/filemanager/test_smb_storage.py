@@ -577,6 +577,15 @@ def test_single_legacy_share_keeps_paths_and_multi_mode_survives_one_share(smb_s
     assert storage._relative_path(r"\\host\video\Movies\a.mkv") == "/video/Movies/a.mkv"
 
 
+def test_smb_rename_move_capability_is_limited_to_one_share(multi_share):
+    """
+    只有映射到同一 SMB 共享的路径才可声明使用原生改名移动。
+    """
+    storage = multi_share.storage
+    assert storage.supports_rename_move(Path("/downloads/a.mkv"), Path("/downloads/b.mkv"))
+    assert not storage.supports_rename_move(Path("/downloads/a.mkv"), Path("/video/a.mkv"))
+
+
 @pytest.mark.parametrize("path", ["/unknown/a.mkv", "/downloads/../video/a.mkv", r"\downloads\..\video\a.mkv", "smb:/video/a"])
 def test_multi_share_rejects_unknown_or_escaping_paths(multi_share, path):
     """
@@ -896,3 +905,31 @@ def test_poll_retries_failed_smb_scan_without_losing_baseline(snapshot_server, m
     assert dispatcher.handle_file.call_args.kwargs["event_path"] == Path(new_path)
     assert poller.poll("smb", [state.root]) == 2
     dispatcher.handle_file.assert_called_once()
+
+
+def test_open_file_stream_uses_shared_read_access_for_concurrent_range_requests(
+    connected_smb,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    验证 SMB 流式读取以 share_access='rwd' 打开句柄，避免播放器并发 HTTP Range 请求触发独占锁冲突。
+    """
+    stat = Mock(return_value=SimpleNamespace(st_size=4096, st_mtime=1))
+    open_calls: list[dict[str, object]] = []
+
+    def fake_open_file(path: str, **kwargs: object) -> SimpleNamespace:
+        open_calls.append({"path": path, **kwargs})
+        return SimpleNamespace(close=Mock())
+
+    monkeypatch.setattr(smbclient, "stat", stat)
+    monkeypatch.setattr(smbclient, "open_file", fake_open_file)
+
+    item = FileItem(storage="smb", type="file", path="/Music/08 - 回到過去.flac", name="08 - 回到過去.flac")
+    first = connected_smb.storage.open_file_stream(item)
+    second = connected_smb.storage.open_file_stream(item)
+
+    assert first is not None and first[1] == 4096
+    assert second is not None and second[1] == 4096
+    assert len(open_calls) == 2
+    assert all(call.get("mode") == "rb" for call in open_calls)
+    assert all(call.get("share_access") == "rwd" for call in open_calls)

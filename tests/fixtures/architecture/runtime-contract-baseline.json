@@ -6776,9 +6776,11 @@
         "limit",
         "parent_id",
         "played_filter",
+        "remote_user_id",
         "sort_by",
         "sort_order",
         "start_index",
+        "user_token",
         "username",
         "year"
       ],
@@ -6794,6 +6796,29 @@
       "timeout_policy": "caller_budget",
       "version": 1
     },
+    "mediaserver_chapter_image_url": {
+      "aggregation": "first_non_empty",
+      "error_policy": "isolate_provider",
+      "execution": "sync_or_async",
+      "family": "media-server",
+      "input_contract": "MediaServerChapterImageUrlRequest",
+      "optional_parameters": [
+        "max_width"
+      ],
+      "plugin_short_circuit": true,
+      "public_to_plugins": false,
+      "required_parameters": [
+        "index",
+        "item_id",
+        "server"
+      ],
+      "result_contract": "str | None",
+      "result_shape": "string",
+      "supports_async": true,
+      "supports_sync": true,
+      "timeout_policy": "caller_budget",
+      "version": 1
+    },
     "mediaserver_filter_options": {
       "aggregation": "first_non_empty",
       "error_policy": "isolate_provider",
@@ -6802,6 +6827,8 @@
       "input_contract": "MediaServerFilterOptionsRequest",
       "optional_parameters": [
         "library_id",
+        "remote_user_id",
+        "user_token",
         "username"
       ],
       "plugin_short_circuit": true,
@@ -6843,6 +6870,8 @@
       "family": "media-server",
       "input_contract": "MediaServerItemDetailRequest",
       "optional_parameters": [
+        "remote_user_id",
+        "user_token",
         "username"
       ],
       "plugin_short_circuit": true,
@@ -6931,7 +6960,9 @@
       "family": "media-server",
       "input_contract": "MediaServerRecentRequest",
       "optional_parameters": [
-        "query"
+        "query",
+        "remote_user_id",
+        "user_token"
       ],
       "plugin_short_circuit": true,
       "public_to_plugins": true,
@@ -6978,7 +7009,9 @@
       "family": "media-server",
       "input_contract": "MediaServerLibrariesRequest",
       "optional_parameters": [
-        "query"
+        "query",
+        "remote_user_id",
+        "user_token"
       ],
       "plugin_short_circuit": true,
       "public_to_plugins": true,
@@ -7049,7 +7082,9 @@
       "family": "media-server",
       "input_contract": "MediaServerRecentRequest",
       "optional_parameters": [
-        "query"
+        "query",
+        "remote_user_id",
+        "user_token"
       ],
       "plugin_short_circuit": true,
       "public_to_plugins": true,
@@ -7160,8 +7195,10 @@
       "family": "media-server",
       "input_contract": "MediaServerSeasonEpisodeListRequest",
       "optional_parameters": [
+        "remote_user_id",
         "season",
         "season_id",
+        "user_token",
         "username"
       ],
       "plugin_short_circuit": true,
@@ -7184,6 +7221,8 @@
       "family": "media-server",
       "input_contract": "MediaServerSeasonsRequest",
       "optional_parameters": [
+        "remote_user_id",
+        "user_token",
         "username"
       ],
       "plugin_short_circuit": true,
@@ -7194,6 +7233,31 @@
       ],
       "result_contract": "list[MediaServerBrowseItem] | None",
       "result_shape": "list",
+      "supports_async": true,
+      "supports_sync": true,
+      "timeout_policy": "caller_budget",
+      "version": 1
+    },
+    "mediaserver_set_played": {
+      "aggregation": "first_non_empty",
+      "error_policy": "isolate_provider",
+      "execution": "sync_or_async",
+      "family": "media-server",
+      "input_contract": "MediaServerPlayedRequest",
+      "optional_parameters": [
+        "remote_user_id",
+        "username"
+      ],
+      "plugin_short_circuit": true,
+      "public_to_plugins": false,
+      "required_parameters": [
+        "item_id",
+        "played",
+        "server",
+        "user_token"
+      ],
+      "result_contract": "bool | None",
+      "result_shape": "boolean",
       "supports_async": true,
       "supports_sync": true,
       "timeout_policy": "caller_budget",
@@ -8036,6 +8100,26 @@
         "meta"
       ],
       "result_contract": "list[MusicInfo]",
+      "result_shape": "list",
+      "supports_async": true,
+      "supports_sync": true,
+      "timeout_policy": "caller_budget",
+      "version": 1
+    },
+    "search_music_artist_aliases": {
+      "aggregation": "ordered_list_merge",
+      "error_policy": "isolate_provider",
+      "execution": "sync_or_async",
+      "family": "music",
+      "input_contract": "MusicArtistAliasSearchRequest",
+      "optional_parameters": [],
+      "plugin_short_circuit": true,
+      "public_to_plugins": true,
+      "required_parameters": [
+        "media_source",
+        "name"
+      ],
+      "result_contract": "list[MusicArtistInfo]",
       "result_shape": "list",
       "supports_async": true,
       "supports_sync": true,
@@ -8998,10 +9082,10 @@
     }
   },
   "run_module": {
-    "call_count": 292,
+    "call_count": 296,
     "dynamic_call_count": 0,
     "dynamic_calls": [],
-    "method_count": 237,
+    "method_count": 240,
     "methods": {
       "anilist_credits": [
         {
@@ -10064,6 +10148,13 @@
           "mode": "sync"
         }
       ],
+      "mediaserver_chapter_image_url": [
+        {
+          "caller": "app.chain.mediaserver",
+          "count": 1,
+          "mode": "sync"
+        }
+      ],
       "mediaserver_filter_options": [
         {
           "caller": "app.chain.mediaserver",
@@ -10183,6 +10274,13 @@
           "mode": "sync"
         }
       ],
+      "mediaserver_set_played": [
+        {
+          "caller": "app.chain.mediaserver",
+          "count": 1,
+          "mode": "sync"
+        }
+      ],
       "mediaserver_stream_url": [
         {
           "caller": "app.chain.mediaserver",
@@ -10290,6 +10388,11 @@
           "caller": "app.chain.musicbrainz",
           "count": 1,
           "mode": "async"
+        },
+        {
+          "caller": "app.chain.musicbrainz",
+          "count": 1,
+          "mode": "sync"
         }
       ],
       "music_artist_albums": [
@@ -10518,6 +10621,13 @@
           "count": 1,
           "mode": "async"
         },
+        {
+          "caller": "app.chain.musicbrainz",
+          "count": 1,
+          "mode": "sync"
+        }
+      ],
+      "search_music_artist_aliases": [
         {
           "caller": "app.chain.musicbrainz",
           "count": 1,
@@ -10995,6 +11105,73 @@
         "kind": "import",
         "name": "ChainBase",
         "target": "app.chain.base.ChainBase"
+      }
+    ],
+    "app.sdk.channel": [
+      {
+        "kind": "import",
+        "name": "CHANNEL_EXTENSION_API_VERSION",
+        "target": "app.schemas.channel.CHANNEL_EXTENSION_API_VERSION"
+      },
+      {
+        "kind": "import",
+        "name": "ChannelActor",
+        "target": "app.domain.authorization.ChannelActor"
+      },
+      {
+        "kind": "import",
+        "name": "ChannelConnection",
+        "target": "app.schemas.channel.ChannelConnection"
+      },
+      {
+        "kind": "import",
+        "name": "ChannelConnectionInfo",
+        "target": "app.schemas.channel.ChannelConnectionInfo"
+      },
+      {
+        "kind": "import",
+        "name": "ChannelPlatform",
+        "target": "app.application.messaging.channel.platform.ChannelPlatform"
+      },
+      {
+        "kind": "import",
+        "name": "ChannelPlatformCapabilities",
+        "target": "app.schemas.channel.ChannelPlatformCapabilities"
+      },
+      {
+        "kind": "import",
+        "name": "IncomingMessage",
+        "target": "app.schemas.message.IncomingMessage"
+      },
+      {
+        "kind": "import",
+        "name": "InteractionPolicy",
+        "target": "app.schemas.channel.InteractionPolicy"
+      },
+      {
+        "kind": "import",
+        "name": "Message",
+        "target": "app.schemas.message.Message"
+      },
+      {
+        "kind": "import",
+        "name": "MessageAttachmentRead",
+        "target": "app.schemas.message.MessageAttachmentRead"
+      },
+      {
+        "kind": "import",
+        "name": "NotificationChannel",
+        "target": "app.schemas.types.NotificationChannel"
+      },
+      {
+        "kind": "import",
+        "name": "NotificationRoute",
+        "target": "app.schemas.channel.NotificationRoute"
+      },
+      {
+        "kind": "import",
+        "name": "NotificationRule",
+        "target": "app.schemas.channel.NotificationRule"
       }
     ],
     "app.sdk.classification": [
