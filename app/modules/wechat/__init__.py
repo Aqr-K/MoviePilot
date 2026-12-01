@@ -326,9 +326,9 @@ class WechatModule(_MessageChannelModuleBase[WeChat | WeChatBot]):
             return None
         chat_type = payload_body.get("chattype")
         group = chat_type == "group"
+        private = chat_type == "single" or (chat_type is None and not payload_body.get("chatid"))
         if group and (not authenticated_sdk or payload_body.get("msgtype") != "text" or not payload_body.get("chatid")):
             return None
-        private = chat_type == "single" or (chat_type is None and not payload_body.get("chatid"))
 
         text = WeChatBot._extract_text_from_body(payload_body)
         images = WeChatBot._extract_images_from_body(payload_body)
