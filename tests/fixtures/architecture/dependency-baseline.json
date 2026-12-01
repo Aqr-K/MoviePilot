@@ -953,8 +953,8 @@
       "runtime_only": true
     }
   },
-  "edge_count": 11065,
-  "edge_sha256": "4f226e5c9645a01038ba9cbd489c617ec4cdbb998452ca6daf499f712036613f",
+  "edge_count": 11071,
+  "edge_sha256": "289c89fd8d69fdd3a4eb828162696e2b3f92b919b4bc6d9fce2c10fe1e167950",
   "edges": [
     "app -> app.foundation",
     "app -> app.foundation.environment",
@@ -9406,6 +9406,7 @@
     "app.modules.telegram.module -> app.application.messaging",
     "app.modules.telegram.module -> app.application.messaging.channel",
     "app.modules.telegram.module -> app.application.messaging.channel.admin",
+    "app.modules.telegram.module -> app.application.messaging.delivery",
     "app.modules.telegram.module -> app.application.security",
     "app.modules.telegram.module -> app.application.security.authorization",
     "app.modules.telegram.module -> app.domain",
@@ -9444,7 +9445,9 @@
     "app.modules.telegram.telegram -> app.runtime.settings",
     "app.modules.telegram.telegram -> app.runtime.thread",
     "app.modules.telegram.telegram -> app.schemas",
+    "app.modules.telegram.telegram -> app.schemas.delivery",
     "app.modules.telegram.telegram -> app.schemas.exception",
+    "app.modules.telegram.telegram -> app.schemas.message",
     "app.modules.theaudiodb -> app.adapters",
     "app.modules.theaudiodb -> app.adapters.network",
     "app.modules.theaudiodb -> app.adapters.network.http",
@@ -10730,6 +10733,9 @@
     "app.sdk._legacy.history -> app.schemas",
     "app.sdk._legacy.history -> app.schemas.file",
     "app.sdk._legacy.history -> app.schemas.transfer",
+    "app.sdk._legacy.ingress -> app.application",
+    "app.sdk._legacy.ingress -> app.application.messaging",
+    "app.sdk._legacy.ingress -> app.application.messaging.ingress",
     "app.sdk._legacy.site -> app.db",
     "app.sdk._legacy.site -> app.db.oper",
     "app.sdk._legacy.site -> app.db.oper.site",
@@ -12022,7 +12028,7 @@
     "app.workflow.actions.transfer_file -> app.workflow",
     "app.workflow.actions.transfer_file -> app.workflow.actions"
   ],
-  "module_count": 1240,
+  "module_count": 1241,
   "modules": [
     "app",
     "app.adapters",
@@ -13174,6 +13180,7 @@
     "app.sdk._legacy.cookiecloud",
     "app.sdk._legacy.domain",
     "app.sdk._legacy.history",
+    "app.sdk._legacy.ingress",
     "app.sdk._legacy.site",
     "app.sdk._legacy.subscribe",
     "app.sdk._legacy.transfer",
