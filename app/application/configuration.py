@@ -8,11 +8,15 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from typing import Any, Literal, Optional, Protocol, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Literal, Optional, Protocol, TypeVar, cast
 
 from app.application.database import AsyncDatabaseExecutor
 from app.schemas.common import JsonData
 from app.schemas.types import MediaType, SystemConfigKey
+
+if TYPE_CHECKING:
+    from app.application.messaging.channel.platform import ChannelPlatformCatalog
+
 
 # 系统配置值在进入持久化端口前使用的规范化函数。
 SystemConfigValueNormalizer = Callable[[Any, Any], Any]
@@ -245,6 +249,10 @@ class ApiRuntimeConfig:
     :param app_domain: 域名 格式；https://movie-pilot.org
     :param nginx_port: 前端监听端口
     :param passkey_require_uv: PassKey 是否强制用户验证（生物识别等）
+    :param passkey_native_ios_origin: iOS 原生 Passkey 的受信任 WebAuthn Origin 列表
+    :param passkey_native_android_origin: Android 原生 Passkey 的签名证书 Origin 列表
+    :param passkey_native_harmony_origin: HarmonyOS 原生 Passkey 的受信任 WebAuthn Origin 列表
+    :param passkey_native_instance_urls: 管理员额外声明的原生 Passkey 实例入口
     """
 
     access_token_expire_minutes: int
@@ -273,6 +281,10 @@ class ApiRuntimeConfig:
     app_domain: str | None = None
     nginx_port: int = 3000
     passkey_require_uv: bool = True
+    passkey_native_ios_origin: str = "https://movie-pilot.org"
+    passkey_native_android_origin: str = ""
+    passkey_native_harmony_origin: str = ""
+    passkey_native_instance_urls: str = ""
 
     def rename_format(self, media_type: MediaType) -> str:
         """
@@ -384,6 +396,8 @@ class ChainRuntimeConfig:
     :param scrap_4k_background: 是否获取 Fanart 提供的 4K 背景图
     :param lyrics_batch_timeout: 单次音乐刮削批次用于在线歌词查询的总预算（秒）
     :param music_metadata_to_simplified: 是否将识别到的音乐标题、艺术家、专辑等标准元数据转换为简体中文
+    :param music_artist_canonical_name: 是否在音乐整理前按 MusicBrainz 规范艺名统一艺术家和专辑艺人
+    :param music_artist_name_fallback: 非汉字、非拉丁 MusicBrainz 规范名的别名显示策略
     :param music_lyrics_to_simplified: 是否将写入 LRC/TXT 的歌词正文转为简体中文；保留时间轴、LRC 标签和来源 Lyricsfile
     :param music_cue_enable: 是否读取关联 CUE；已分轨音频可关闭以忽略错误索引，整轨专辑应保持开启
     :param music_track_match: 自动整理音乐专辑时的曲目对齐方式，支持 strict、fallback_ignore_duration 和 ignore_duration
@@ -479,6 +493,8 @@ class ChainRuntimeConfig:
     scrap_4k_background: bool = True
     lyrics_batch_timeout: int = 120
     music_metadata_to_simplified: bool = True
+    music_artist_canonical_name: bool = False
+    music_artist_name_fallback: Literal["none", "zh_then_latin", "latin_then_zh"] = "zh_then_latin"
     music_lyrics_to_simplified: bool = False
     music_cue_enable: bool = True
     music_track_match: Literal["strict", "fallback_ignore_duration", "ignore_duration"] = "strict"
@@ -571,11 +587,13 @@ class RuntimeConfiguration:
     :param api: 按需构建 API 请求配置快照的工厂
     :param scheduler: 按需构建调度配置快照的工厂
     :param chain: 按需构建业务链配置快照的工厂
+    :param channels: 从模块能力清单获得平台扩展的只读目录
     """
 
     api: Callable[[], ApiRuntimeConfig]
     scheduler: Callable[[], SchedulerRuntimeConfig]
     chain: Callable[[], ChainRuntimeConfig]
+    channels: Callable[[], "ChannelPlatformCatalog"] | None = None
 
 
 class RuntimeSettingsService:
@@ -781,6 +799,14 @@ class SystemConfigService:
             raise RuntimeError("系统配置异步数据库执行端口尚未配置")
         return cast(T, await self._async_executor.run(partial(self.update_atomically, key, mutation)))
 
+    async def async_publish_committed_change(self, key: SystemConfigKey) -> None:
+        """
+        发布单个已提交配置键的失效信号，监听器按通知重读最新快照。
+
+        :param key: 已在调用方事务中写入的配置键，不随事件附带私有配置值
+        """
+        await self._publish_async_change(key, None, True)
+
     async def async_delete(self, key: Any) -> Any:
         """
         异步删除配置，并等待数据库提交或回滚完成。
@@ -959,3 +985,12 @@ def get_chain_runtime_config_snapshot() -> ChainRuntimeConfig:
     if _runtime_configuration is None:
         raise RuntimeError("运行时配置尚未装配")
     return _runtime_configuration.chain()
+
+
+def get_channel_platform_catalog() -> "ChannelPlatformCatalog":
+    """
+    返回组合根提供的平台协议目录，未装配时稳定拒绝。
+    """
+    if _runtime_configuration is None or _runtime_configuration.channels is None:
+        raise RuntimeError("渠道平台目录尚未装配")
+    return _runtime_configuration.channels()

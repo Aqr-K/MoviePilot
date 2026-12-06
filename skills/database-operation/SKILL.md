@@ -1,6 +1,6 @@
 ---
 name: database-operation
-version: 20
+version: 21
 description: >-
   Use this skill when you need to inspect, query, maintain, or carefully modify
   the MoviePilot database. This skill uses the bundled scripts/mp-db.py helper,
@@ -228,6 +228,12 @@ and pass the flag only for an explicitly authorized repair.
 - Write boundary: Recovery state owned by download reconciliation; never delete or alter rows manually to bypass duplicate protection, and ordinary history retention does not purge it.
 - Columns: `id`, `pending_key`, `target_key`, `type`, `title`, `year`, `media_source`, `media_id`, `season`, `episodes`, `downloader`, `hashes`, `torrent_name`, `source`, `subscription_id`, `payload`, `submitted_at`, `last_checked_at`, `expires_at`
 
+### `mcpapikey`
+- Purpose: Stores per-user personal MCP API key metadata, expiry, last-used timestamp, and SHA-256 digests; raw secrets are never stored and credentials are restricted to MCP endpoints.
+- Useful queries: Authorized diagnostics of a user's MCP key ownership, expiry, or revocation status without disclosing digests.
+- Write boundary: Security-sensitive; create or revoke only through the authenticated /api/v1/mcp/keys API. Never insert keys, extend expiry, change ownership, or copy digests into login credentials.
+- Columns: `id`, `key_id`, `user_id`, `owner`, `name`, `key_prefix`, `secret_digest`, `read_only`, `scopes`, `created_at`, `expires_at`, `last_used_at`
+
 ### `mediaserveritem`
 - Purpose: Stores the local index and canonical media identity projected from media-server libraries.
 - Useful queries: Checking library presence, server/library/path placement, and season information.
@@ -240,6 +246,12 @@ and pass the flag only for an explicitly authorized repair.
 - Write boundary: Written by messaging and notification services; clean it through the message API or retention job.
 - Columns: `id`, `channel`, `source`, `mtype`, `title`, `text`, `image`, `poster`, `link`, `userid`, `reg_time`, `action`, `note`
 
+### `musicartistalias`
+- Purpose: Stores MusicBrainz artist IDs, canonical names, confirmed source-name or alias mappings, alias locale/type/primary metadata, and an optional manual display-name override.
+- Useful queries: Checking whether a previously seen music artist name already resolves to one MusicBrainz identity.
+- Write boundary: Written by optional artist-name normalization during music transfer; preserve ambiguous names and never merge identities by alias text alone. A manual display_name override applies to one MusicBrainz artist.
+- Columns: `id`, `musicbrainz_artist_id`, `canonical_name`, `alias_name`, `alias_key`, `alias_locale`, `alias_type`, `alias_primary`, `display_name`
+
 ### `outboxmessage`
 - Purpose: Stores externally visible side-effect intents committed atomically with business transactions.
 - Useful queries: Diagnosing pending/processing/failed state, leases, attempts, and the last error.
@@ -250,7 +262,7 @@ and pass the flag only for an explicitly authorized repair.
 - Purpose: Stores WebAuthn/PassKey credentials, public keys, signature counters, and activation state.
 - Useful queries: Authorized authentication diagnostics such as ownership, activation, and last use.
 - Write boundary: Security-sensitive; manage it only through the PassKey API and never disclose credential material.
-- Columns: `id`, `user_id`, `credential_id`, `public_key`, `sign_count`, `name`, `aaguid`, `created_at`, `last_used_at`, `is_active`, `transports`
+- Columns: `id`, `user_id`, `credential_id`, `public_key`, `sign_count`, `name`, `aaguid`, `created_at`, `last_used_at`, `is_active`, `transports`, `rp_id`, `platform`, `user_handle`
 
 ### `plugindata`
 - Purpose: Stores plugin-owned JSON values isolated by plugin_id and key.

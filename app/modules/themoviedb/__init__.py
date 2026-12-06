@@ -45,6 +45,8 @@ from app.schemas.types import (
 )
 
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_JOINED_TITLE_ARTICLE_RE = re.compile(r"(?<=[\u4e00-\u9fff])(?:the|an|a)$", re.IGNORECASE | re.ASCII)
+_ENGLISH_TITLE_TAIL_RE = re.compile(r"[A-Za-z][A-Za-z'’-]*(?: [A-Za-z][A-Za-z'’-]*)+")
 _TmdbData = Dict[str, Any]
 _TmdbDataList = List[_TmdbData]
 
@@ -424,11 +426,23 @@ class TheMovieDbModule(MediaAuxiliaryProviderMixin, _ModuleBase):
     @staticmethod
     def _prepare_search_names(meta: MetaBase) -> List[str]:
         """
-        准备搜索名称列表。
+        按原有优先级准备搜索名称，再追加有明确冠词边界的双语片名候选。
+
+        :param meta: 解析后的文件或种子元数据，不修改原始片名、年份和季集
+        :return: 有序去重的名称；仅当前面的候选都未命中时才会查询附加候选
         """
         zh_name = zhconv_convert(meta.cn_name, "zh-hans") if meta.cn_name else None
-        # 使用中英文名分别识别，去重去空，但要保持顺序
-        return list(dict.fromkeys([k for k in [meta.cn_name, zh_name, meta.en_name] if k]))
+        names = [meta.cn_name, zh_name, meta.en_name]
+        if meta.cn_name and meta.en_name and _ENGLISH_TITLE_TAIL_RE.fullmatch(meta.en_name):
+            article = _JOINED_TITLE_ARTICLE_RE.search(meta.cn_name)
+            if article:
+                cn_name = meta.cn_name[:article.start()]
+                names.extend((
+                    f"{article[0].capitalize()} {meta.en_name}",
+                    cn_name,
+                    zhconv_convert(cn_name, "zh-hans"),
+                ))
+        return list(dict.fromkeys(name for name in names if name))
 
     @staticmethod
     def _fill_group_season_info(mediainfo: MediaInfo, episode_group: Optional[str], group_seasons: _TmdbDataList) -> None:
@@ -757,15 +771,24 @@ class TheMovieDbModule(MediaAuxiliaryProviderMixin, _ModuleBase):
         携带软年份的回退步骤命中年份不符的候选时不立即采纳，先暂存并继续
         尝试后续步骤；只有全部步骤都没有年份相符的结果时，才返回暂存的
         候选并记录年份不符警告，避免同名不同年作品被静默误认。
+
+        全部步骤均确认无结果（``{}``）且未发生网络错误（``None``）时返回 ``{}``，
+        供上层识别缓存按短 TTL 记录负缓存；任一步骤发生网络错误时返回 ``None``。
         """
         self._log_match_start(name, meta)
         deferred_info: Optional[_TmdbData] = None
+        had_confirmed_empty = False
+        had_network_error = False
         for step in self._build_match_plan(name, meta):
             if step.multi:
                 info = self.tmdb.match_multi(name=step.name)
             else:
                 info = self.tmdb.match(**self._match_kwargs(step, group_seasons))
             if not info:
+                if info is None:
+                    had_network_error = True
+                else:
+                    had_confirmed_empty = True
                 continue
             if (
                 step.soft_year is not None
@@ -784,7 +807,7 @@ class TheMovieDbModule(MediaAuxiliaryProviderMixin, _ModuleBase):
                 "请核对是否为同名作品"
             )
             return deferred_info
-        return None
+        return {} if had_confirmed_empty and not had_network_error else None
 
     async def _async_search_by_name(
         self, name: str, meta: MetaBase, group_seasons: _TmdbDataList
@@ -795,15 +818,24 @@ class TheMovieDbModule(MediaAuxiliaryProviderMixin, _ModuleBase):
         携带软年份的回退步骤命中年份不符的候选时不立即采纳，先暂存并继续
         尝试后续步骤；只有全部步骤都没有年份相符的结果时，才返回暂存的
         候选并记录年份不符警告，避免同名不同年作品被静默误认。
+
+        全部步骤均确认无结果（``{}``）且未发生网络错误（``None``）时返回 ``{}``，
+        供上层识别缓存按短 TTL 记录负缓存；任一步骤发生网络错误时返回 ``None``。
         """
         self._log_match_start(name, meta)
         deferred_info: Optional[_TmdbData] = None
+        had_confirmed_empty = False
+        had_network_error = False
         for step in self._build_match_plan(name, meta):
             if step.multi:
                 info = await self.tmdb.async_match_multi(name=step.name)
             else:
                 info = await self.tmdb.async_match(**self._match_kwargs(step, group_seasons))
             if not info:
+                if info is None:
+                    had_network_error = True
+                else:
+                    had_confirmed_empty = True
                 continue
             if (
                 step.soft_year is not None
@@ -822,7 +854,7 @@ class TheMovieDbModule(MediaAuxiliaryProviderMixin, _ModuleBase):
                 "请核对是否为同名作品"
             )
             return deferred_info
-        return None
+        return {} if had_confirmed_empty and not had_network_error else None
 
     @classmethod
     def _prepare_episode_group_queries(
@@ -972,8 +1004,10 @@ class TheMovieDbModule(MediaAuxiliaryProviderMixin, _ModuleBase):
                 )
             info = lookup.info
             if not info and plan.meta and not plan.tmdbid:
+                had_confirmed_empty = False
+                had_network_error = False
                 for name in cls._prepare_search_names(plan.meta):
-                    info = yield _RecognizeStep(
+                    candidate = yield _RecognizeStep(
                         action=_RecognizeAction.SEARCH_NAME,
                         kwargs={
                             "name": name,
@@ -981,8 +1015,15 @@ class TheMovieDbModule(MediaAuxiliaryProviderMixin, _ModuleBase):
                             "group_seasons": group_seasons,
                         },
                     )
-                    if info:
+                    if candidate:
+                        info = candidate
                         break
+                    if candidate is None:
+                        had_network_error = True
+                    else:
+                        had_confirmed_empty = True
+                if not info and had_confirmed_empty and not had_network_error:
+                    info = {}
                 if info and not info.get("genres"):
                     info = yield _RecognizeStep(
                         action=_RecognizeAction.LOAD_DETAILS,

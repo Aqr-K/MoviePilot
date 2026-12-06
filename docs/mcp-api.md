@@ -2,6 +2,28 @@
 
 本文面向通过 MCP 调用 MoviePilot 的外部 Agent 和工具开发者。接入后，客户端通过工具目录发现能力，按 JSON Schema 构造参数，并根据业务结果判断操作是否完成。
 
+### App 原生通行密钥（REST）
+
+新增 `/api/v1/mfa/passkey/native/status`、管理员确认当前入口的 `native/instance` 及 `register/start`、`register/finish`、
+`authenticate/start`、`authenticate/finish`。原生 RP 固定为 `movie-pilot.org`，账号和令牌仍属于当前实例；
+不增加 MCP operation。start 请求必须带 `platform` 与管理员已声明的 `instance_url`，
+注册另需当前登录身份。finish 请求带标准 WebAuthn `credential` 和一次性 `transaction_token`。
+状态返回标准包装 `{available,enabled}`；认证完成沿用既有原始 Token 合同。
+`/mfa/passkey/list` 新增 `client` 与可空 `platform` 字段；旧网页记录和密码确认删除合同保持兼容。
+
+客户端必须在调起系统认证器前校验 challenge 的 MPN1 实例绑定，不能只检查 RP。
+协议、配置、迁移及签名部署条件见 [App 原生通行密钥](native-passkeys.md)。
+
+### 订阅活动日期筛选（REST）
+
+`GET /api/v1/subscribe/{id}/activity` 保留 `history`、`kind`、`days`、`before` 与 `limit`。
+需要精确查询本地日期时，使用带时区的起始时间（`since`）和截止时间（`until`），两者必须成对提供；
+起始时间包含边界，截止时间不包含边界，且不能与最近天数（`days`）同时提供。
+无时区、缺少一端、截止时间不晚于起始时间或组合冲突时返回 `422`。
+服务端将边界归一化为 UTC 毫秒精度后再查询，响应分页对象增加
+`supports_date_filter: true`。该字段用于客户端判断后端能力，不新增 MCP operation；未提供边界时
+`days` 的旧行为不变。
+
 ### 已有的跨来源 TMDB 对应关系
 
 登录用户可通过 `GET /api/v1/media/mapping` 查询非 TMDB 影视来源已有的对应关系，
@@ -124,6 +146,20 @@ Server 使用独立 SQL 表长期保存关系，不属于识别缓存清理范�
 
 ### iOS 媒体流与电视剧选集
 
+`library.latest`（`GET /api/v1/mediaserver/latest`）为当前查询账号返回最新入库条目，新增可空
+`item_type`、`played`、`unplayed_count`。Emby/Jellyfin/Plex 的 Series/Season 未看集数只统计已有未看集，
+不统计缺集；电影没有集数角标。旧服务、字段缺失或不支持观看状态时保留 `null`，不可补零或据入库标记判定已看完。
+绑定凭据优先且失效不回退管理员，详情见 [媒体查询内容契约](media-server-query.md)。
+
+`GET /api/v1/mediaserver/browse` 与 `/seasons` 的条目也提供可空、非负的 `unplayed_count`。
+Emby 系使用实际查询用户在当前剧集或季上的 `UserData.UnplayedItemCount`，不按 `child_count` 推算。
+客户端应优先展示正数未看计数，只有明确 `played=true` 且没有相反计数时显示已看完；未知时隐藏观看角标。
+
+`POST /api/v1/mediaserver/played` 接收 `server`、`item_id` 和严格布尔值 `played`，
+为当前用户有效绑定的 Emby/Jellyfin/Plex 账号标记或取消已播放。未绑定或失效返回 403，
+远端未确认写入返回 502；成功时 `data` 为目标状态，取消时 `success=true,data=false`。
+不接收客户端传入的远端用户或令牌，不回退配置账号，也不伪造播放事件。写入后重新查询分集、详情和未看计数。
+
 `GET /api/v1/mediaserver/search?keyword=...&type=电视剧&type=音乐&limit=40` 按关键词调用
 已启用媒体服务器的搜索接口，返回支持的电视剧与音乐单曲；未指定 `type` 时默认搜索两类。
 每条结果包含服务器配置名 `server`、可播放条目标识 `item_id` 和签名海报地址 `image`，供 App
@@ -155,6 +191,8 @@ HTTP(S) 重定向逐跳校验；私有网络目标必须属于已配置的媒体
 若上游不支持 Range 且无法本地回退，接口以 `501` 拒绝无法可靠跳转的请求；当前接口不转码。
 媒体服务器鉴权参数只保留在后端代理请求中，不进入 App 清单或网页桥。外挂字幕与 LRC 歌词仍只在
 MoviePilot 可读取同目录文件时返回，缺少本地挂载不影响媒体服务器原始流播放。
+`stream-info` 同时返回 `chapters: [{start_ms, title, image_url}]`：时间以毫秒计，严格递增，点击可直接跳转；无章节时为 `[]`。Emby/Jellyfin 系与 Plex 沿用条目详情请求获取章节，不额外探测视频文件。章节按当前 `media_source_id` 选择；非默认剪辑版本缺少独立章节时不复用默认版本时间。当前 `image_url` 为 `null`，不返回含服务器凭据的上游图片地址。
+
 `stream-info`、媒体资源及季集查询支持可选 `server` 参数；客户端应沿用搜索或音乐匹配返回的服务器，
 避免不同服务器复用条目 ID 时播放错误内容。
 
@@ -210,8 +248,10 @@ Agent/MCP 网关要求更新对象非空，且拒绝把 `***` 等宿主脱敏占
   `submission_type`（`initial` / `upgrade`）、`best_version_full` 及两类集数。
   活动可从订阅历史继续查看，恢复重试按资源去重，不重复累计成功回执。
 - `GET /api/v1/subscribe/execution/batches` 及其 `/{batch_id}` 详情返回 `download_counts`、
-  `downloads` 和 `downloads_omitted`。分类数量按成功下载任务计数，与搜索任务完成数量独立；
-  明细最多 100 条，裁剪不影响总量，访问权限沿用整批订阅归属校验。
+  `downloads` 和 `downloads_omitted`，并在各搜索任务快照中提供 `rejected_count` 与
+  `rejection_reasons` 以区分“站点无相关资源”与“候选资源被分辨率/质量/规则过滤”。
+  分类数量按成功下载任务计数，与搜索任务完成数量独立；明细最多 100 条，裁剪不影响总量，
+  访问权限沿用整批订阅归属校验。
 - 下载历史的 `note.subscription_download` 保留同一来源，`note.source` 继续保留原入口信息。
   下载处理上下文在持久事件恢复后保留该来源，已冻结的通知保持模板渲染结果。
 
@@ -273,8 +313,10 @@ Web 影视精确与标题 SSE 的 `manual_paging=true` 模式在最终 `done` �
 
 `POST /api/v1/media/status` 接受 1 至 50 个媒体身份/标题/年份/季号查询，按输入顺序返回
 `item_id`、对应本地缓存记录中的精确服务器名称 `server`、`subscribed` 与已确认身份的各季订阅模式 `seasons`。查询使用本地媒体库和
-当前用户可见订阅，不调用外部媒体服务器，不返回完整订阅表。影视原生身份未命中时，
-复用媒体身份转换查询共同 TMDB 身份；同一请求内复用订阅快照和转换结果。
+当前用户可见订阅，不调用外部媒体服务器，不返回完整订阅表。影视入库查询未命中时，
+查询缓存或中心服务已有的 TMDB 关系，使用目标类型、ID 和季号再次查本地媒体库，
+不执行名称匹配或读取完整媒体详情。目标季未知时保留请求季约束，不用其它季代替。
+订阅原生身份未命中时，复用媒体身份转换查询共同 TMDB 身份；同一请求内复用订阅快照和转换结果。
 转换可能读取外部元数据，失败后仍保留标题、年份提示回退。普通用户仍受 owner 限制，
 音乐按实体类型隔离。该界面专用批量端点不新增 Agent 操作。
 
@@ -388,6 +430,11 @@ Discord 仅指定 `userid` 的定向通知使用私聊；无法私聊时返回�
 
 ### 文件整理与恢复
 
+`transfer.history.delete`（`DELETE /api/v1/history/transfer`）以数据库历史为准处理文件清理。
+失败记录的目标路径和目标快照均为空时，`deletedest=true` 返回目标步骤 `already_missing`，
+允许删除记录；源文件仅在 `deletesrc=true` 时处理。成功记录或已有目标路径但缺少快照的记录
+仍保留校验失败结果。关联持久任务须先通过失败终态及结算版本校验，独立结算回执继续保留。
+
 自动选择目的目录时，整理请求应将 `target_path` 留空，由源存储、源目录、媒体类型和分类
 匹配启用的存储目录配置；未匹配且没有显式目标路径时，整理会以“未找到有效的媒体库目录”拒绝。
 `downloader` 为空不代表使用默认目标路径，也不会自动选择存储根目录。
@@ -406,6 +453,8 @@ JSON 使用十进制字符串避免浏览器数字精度丢失，客户端应原
 恢复清理发现本地源或目标版本变化时会保留副本并转人工复核；
 对于确认为 FUSE 的本地挂载，同路径文件的大小、类型、稳定文件 ID 和纳秒修改时间均一致时，
 单独的状态时间变化会记录告警并继续清理。缺少上述凭据或挂载查询失败时仍需复核。
+FUSE 重挂载仅设备号变化时，同路径文件的 inode、大小、类型及纳秒修改和状态时间必须全部一致，
+才会记录告警并继续清理；设备号和状态时间同时变化不满足此条件，仍保留文件等待复核。
 云盘时间戳变化仍按大小与稳定文件标识核验。OpenList 中断或大小不符的下载不会作为移动成功结果删除源文件。
 
 同一远端存储的移动若已按源名落地、但最终改名失败，只有源与最终路径均不存在，且原名落点的
@@ -420,7 +469,7 @@ JSON 使用十进制字符串避免浏览器数字精度丢失，客户端应原
 | --- | --- |
 | 服务地址 | `https://<MoviePilot 后端地址>/api/v1/mcp`；使用实际可达的后端地址，反向代理有前缀时需一并保留 |
 | 传输方式 | Streamable HTTP，向同一个地址 POST JSON-RPC 2.0 消息 |
-| 认证请求头 | `X-API-KEY: <API_TOKEN>`，值为该 MoviePilot 实例配置的 `API_TOKEN` |
+| 认证请求头 | `X-API-KEY: <API_TOKEN 或个人 mpm_ 密钥>`，也支持个人密钥使用 `Authorization: Bearer <mpm_ 密钥>` |
 | 请求类型 | `Content-Type: application/json` |
 | 接受类型 | 客户端可发送 `Accept: application/json, text/event-stream`；当前服务端以 JSON 返回调用结果 |
 | Schema 模式 | 默认 `full`；客户端无法处理大型 Schema 时，增加 `X-MCP-Schema-Mode: compact`，详见[参数合同](#3-获取和使用参数合同) |
@@ -435,11 +484,17 @@ JSON 使用十进制字符串避免浏览器数字精度丢失，客户端应原
 
 认证补充：
 
-- MCP 使用固定 API 密钥，不使用网页登录的 Bearer JWT，也不提供 OAuth 登录流程。
-- 无法设置请求头的客户端可使用 `.../api/v1/mcp?apikey=<API_TOKEN>`。优先使用请求头，避免密钥进入 URL 日志与历史记录。
-- 每个请求都需要认证，包括初始化、发现工具和终止会话。密钥校验还要求实例中存在有效的超级管理员账号。
-- 这是**管理员级集成入口**，可以访问站点、配置、数据库及有副作用的操作。只向可信客户端提供密钥，并使用 HTTPS 或受信网络。
-- 写操作的用户授权由调用方负责取得；不要假设 MCP 会弹出 MoviePilot 内置 Agent 的确认界面。隐藏工具也不构成权限隔离。
+- MCP 支持两类密钥，不使用网页登录的 Bearer JWT，也不提供 OAuth 登录流程：
+  1. **实例级 `API_TOKEN`**：管理员级集成入口，可访问全部 MCP 暴露工具及管理员操作，要求实例存在有效超级管理员账号；无法设置请求头的客户端兼容 `.../api/v1/mcp?apikey=<API_TOKEN>`，优先使用请求头避免进入 URL 日志。
+  2. **用户级个人 MCP API 密钥（`mpm_` 前缀）**：由真实本地网页登录用户通过 `GET/POST/DELETE /api/v1/mcp/keys` 自助签发与吊销（超级管理员可通过 `GET /api/v1/mcp/keys/users/{user_id}` 与 `DELETE /api/v1/mcp/keys/users/{user_id}/{key_id}` 审计并吊销他人密钥）。完整密钥仅在创建响应返回一次，数据库仅保存 SHA-256 摘要，不支持 URL 查询参数传递，也不能调用普通 REST 或密钥管理接口。
+- 个人 MCP 密钥在每次请求时实时核验有效期、不可变账号身份、账号启用状态与最新网页权限，并支持按密钥收敛权限（`read_only` 只读模式与 `scopes` 分类子集，取账号实时权限与密钥范围的交集，只收敛不提权）：
+  - 普通用户的个人密钥以及开启 `read_only` 或限定 `scopes` 的降权密钥（即使归属超级管理员）仅暴露受实时权限约束的 `moviepilot_api`，其 `oneOf` 合同与 `operation_id` 枚举按有效权限（及只读约束）裁剪，并在执行时复核；下载器/媒体服务器/数据库原生工具、宿主机工具和未声明非管理员权限的插件工具不可见且不可调用。
+  - 未降权的超级管理员个人密钥保留完整 MCP 工具能力，同时支持按客户端独立吊销与设置有效期。
+  - 权限收紧、账号停用或密钥吊销后，下一次 MCP 请求立即失效；每把个人密钥受独立滑动窗口限流保护（默认 120 次/分钟，超限返回 HTTP `429` 与 `Retry-After`），并记录脱敏调用审计日志。
+- Streamable HTTP 入口校验浏览器 `Origin` 请求头：非浏览器客户端（无 `Origin`）直接放行，携带 `Origin` 时仅放行同源、本机回环到回环及已配置的 `APP_DOMAIN`，其余返回 HTTP `403` 防范 DNS Rebinding。
+- `tools/list` 与 `/mcp/tools` 为每个工具附带 MCP 行为提示注解 `annotations`（`readOnlyHint` / `destructiveHint` / `idempotentHint` / `openWorldHint`）；只读个人密钥下的 `moviepilot_api` 声明为 `readOnlyHint: true`。
+- 每个请求都需要认证，包括初始化、发现工具和终止会话。
+- 写操作的用户授权由调用方负责取得；不要假设 MCP 会弹出 MoviePilot 内置 Agent 的确认界面。使用全局 `API_TOKEN` 时，隐藏工具只收敛暴露面，不构成权限隔离。
 
 REST 兼容集成接口 `GET /api/v1/subscribe/list` 使用 `X-API-KEY: <API_TOKEN>`，
 也接受 `?token=<API_TOKEN>`；缺失、错误凭据或绑定的管理员身份失效时返回 HTTP `401`。

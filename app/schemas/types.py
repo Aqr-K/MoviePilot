@@ -378,6 +378,8 @@ class ChainEventType(Enum):
     MediaRecognize = "media.recognize"
     # 音乐媒体识别：原生识别未取得远端身份时，插件按已知要素匹配补充音乐媒体信息
     MusicMediaRecognize = "music.media.recognize"
+    # 音乐身份解析：无手选/下载身份时，插件可提供 MusicBrainz 发行身份，宿主据此做原生逐曲对位
+    MusicIdentityResolve = "music.identity.resolve"
     # 认证验证
     AuthVerification = "auth.verification"
     # 认证拦截
@@ -436,6 +438,8 @@ class SystemConfigKey(Enum):
     Notifications = "Notifications"
     # App 中心推送自动接入的内部凭据状态；按服务地址隔离，不通过通知渠道配置下发
     AppPushCredentials = "AppPushCredentials"
+    # 管理员在官方 App 中明确确认的原生通行密钥实例入口
+    NativePasskeyInstanceUrls = "NativePasskeyInstanceUrls"
     # 通知场景开关设置
     NotificationSwitchs = "NotificationSwitchs"
     # 目录配置
@@ -452,6 +456,8 @@ class SystemConfigKey(Enum):
     CustomReleaseGroups = "CustomReleaseGroups"
     # 自定义占位符
     Customization = "Customization"
+    # 内容变体识别词（加更、纯享、抢鲜、花絮等独立内容体）
+    ContentVariantRules = "ContentVariantRules"
     # 自定义识别词
     CustomIdentifiers = "CustomIdentifiers"
     # 集数定位规则词表

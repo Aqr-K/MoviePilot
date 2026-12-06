@@ -2,6 +2,8 @@
 音乐整理批次的本地标签准入、目录共识和曲目上下文编排。
 """
 
+from __future__ import annotations
+
 import hashlib
 import json
 import re
@@ -10,20 +12,26 @@ from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Optional, Tuple, Union, cast
+from typing import TYPE_CHECKING, Any, Optional, Tuple, Union, cast
 
 from app.application.audio import AudioMetadataHelper, capture_audio_metadata, music_cue_enabled
 from app.application.history import DownloadHistorySnapshot
 from app.application.history.retry import max_failed_retries
+from app.application.music.artistnames import split_music_artist_credit
 from app.application.music.observation import BLOCKING_MUSIC_RECOGNITION_STATES, RETRYABLE_MUSIC_RECOGNITION_STATES
 from app.application.transfer.workflow import TransferPlanningInput, TransferTask
 from app.chain.transfer.contract import _TransferOwnerBase
 from app.domain.context import MediaInfo, MusicInfo
 from app.domain.meta.metamusic import MetaMusic, music_credit_values
-from app.domain.music import music_tags_are_usable, music_text_key
+from app.domain.music import music_tags_are_usable, music_text_key, music_track_title_is_weak
+from app.runtime.events import eventmanager
 from app.runtime.log import logger
+from app.schemas.event import MusicIdentityResolveEventData
 from app.schemas.file import FileItem
-from app.schemas.types import MediaType
+from app.schemas.types import MUSIC_ENTITY_ALBUM, ChainEventType, MediaSource, MediaType
+
+if TYPE_CHECKING:
+    from app.application.music.artistnames import MusicArtistNameNormalizer
 
 
 @dataclass(slots=True)
@@ -39,6 +47,7 @@ class MusicBatchContext:
     :param tags_by_file: 本批已读取的本地音频标签，键缺失表示未读取，值为 None 表示读取失败
     :param release_by_main_key: 主音轨键到所属物理发行分组的映射
     :param cue_by_main_key: 按主音轨键保存的整轨 CUE 结构元数据
+    :param artist_name_normalizer: 当前批次复用的艺人规范名解析器；尚未启用时为 None
     """
 
     related_main_keys: dict[Tuple[str, str], Tuple[str, str]] = field(default_factory=dict)
@@ -49,6 +58,7 @@ class MusicBatchContext:
     tags_by_file: dict[Tuple[str, str], Optional[MetaMusic]] = field(default_factory=dict)
     release_by_main_key: dict[Tuple[str, str], "MusicReleaseGroup"] = field(default_factory=dict)
     cue_by_main_key: dict[Tuple[str, str], MetaMusic] = field(default_factory=dict)
+    artist_name_normalizer: Optional[MusicArtistNameNormalizer] = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -613,12 +623,19 @@ def _release_groups(items: list[FileItem], tags_by_file: dict[Tuple[str, str], O
     return output
 
 
+def _release_root(path: Path) -> Path:
+    """
+    把 CD/Disc 子目录定位到所属专辑根，不跨越其它子专辑目录。
+    """
+    parent = path.parent
+    return parent.parent if MetaMusic.parse_disc_dir(parent.name) is not None else parent
+
+
 def _release_directory(item: FileItem) -> Path:
     """
     把 CD/Disc 子目录定位到所属专辑根，不跨越其它子专辑目录。
     """
-    parent = _release_item_path(item).parent
-    return parent.parent if MetaMusic.parse_disc_dir(parent.name) is not None else parent
+    return _release_root(_release_item_path(item))
 
 
 def _apply_music_directory_evidence(
@@ -785,58 +802,436 @@ def _bind_music_cover_context(
         context.related_main_keys[owner._get_file_key(item)] = owner._get_file_key(main_items[0])
 
 
-def _finalize_music_group_context(
-        owner: _TransferOwnerBase,
+def _apply_grouped_music_album_evidence(
+    context: MusicBatchContext,
+    key: tuple[str, str],
+    meta: MetaMusic,
+    info: MusicInfo,
+) -> tuple[MetaMusic, MusicInfo]:
+    """
+    把多音轨标签共识应用到专辑字段，保留字段来源和明确的版本类型。
+    """
+    meta, info = deepcopy(meta), deepcopy(info)
+    evidence = context.album_evidence_by_main_key.get(key)
+    for name in ("album", "album_artist", "total_discs"):
+        value = getattr(evidence, name, None)
+        if value:
+            setattr(meta, name, value)
+            setattr(info, name, value)
+            source = evidence.field_sources.get(name, "album_tags") if evidence else "album_tags"
+            meta.field_sources[name] = info.field_sources[name] = source
+    if meta.year:
+        info.year = meta.year
+    if meta.album_type:
+        info.album_type = meta.album_type
+        info.field_sources["album_type"] = meta.field_sources.get("album_type", "album_tags")
+    elif str(info.album_type or "").casefold() not in {"ep", "broadcast", "other"}:
+        # 未声明具体类型的多音轨标签共识沿用 Album 兜底，不能覆盖已声明的 EP/Single。
+        info.album_type = "Album"
+        info.field_sources["album_type"] = "album_tags"
+    if meta.secondary_types:
+        info.secondary_types = list(meta.secondary_types)
+        info.field_sources["secondary_types"] = meta.field_sources.get("secondary_types", "album_tags")
+    return meta, info
+
+
+def _album_artist_is_declared(meta: MetaMusic, directory: Path) -> bool:
+    """
+    专辑署名是否已由标签、合辑标志或目录群星署名明确给出。
+    """
+    if meta.album_artist or "Compilation" in meta.secondary_types:
+        return True
+    parsed = MetaMusic.parse_album_dir(directory.name)
+    return bool(
+        _collective_artist(parsed.get("artist"))
+        and music_text_key(parsed.get("album")) == music_text_key(meta.album)
+    )
+
+
+def _album_artist_intersection(
         context: MusicBatchContext,
-        item: FileItem,
-        meta: Any,
-        info: Optional[Union[MediaInfo, MusicInfo]],
-        *,
-        local: bool,
-        preserve_selection: bool,
+        key: Tuple[str, str],
+        meta: MetaMusic,
+) -> Optional[str]:
+    """
+    同一目录组全部曲目唯一共同的非群星艺人；缺曲、无交集或多人共同时不回退。
+
+    专辑署名缺失会让分组按不同署名拆开，因此按目录组而非发行 ID 取全集；
+    同目录下专辑名不同的版本仍相互隔离。标签里的合作曲可能把多位艺人写成
+    单个署名（如 ``A&B``），先按支持的分隔符展开成单个艺人再取交集。
+    """
+    storage, path_text = key
+    directory = _release_root(Path(path_text))
+    album_key = music_text_key(meta.album)
+    artists_by_track: list[dict[str, str]] = []
+    for peer_key, peer_meta in context.tags_by_file.items():
+        if peer_key[0] != storage or not peer_meta or not peer_meta.artists:
+            continue
+        if _release_root(Path(peer_key[1])) != directory:
+            continue
+        if album_key and peer_meta.album and music_text_key(peer_meta.album) != album_key:
+            continue
+        artists: dict[str, str] = {}
+        for credit in peer_meta.artists:
+            for artist in split_music_artist_credit(credit or ""):
+                artist_key = music_text_key(artist)
+                if artist_key and not _collective_artist(artist):
+                    artists.setdefault(artist_key, artist.strip())
+        if not artists:
+            return None
+        artists_by_track.append(artists)
+    if len(artists_by_track) < 2:
+        return None
+    common = set(artists_by_track[0])
+    for artists in artists_by_track[1:]:
+        common &= set(artists)
+    if len(common) != 1:
+        return None
+    return artists_by_track[0][next(iter(common))]
+
+
+def _apply_release_album_artist_fallback(
+        context: MusicBatchContext,
+        key: Tuple[str, str],
+        meta: MetaMusic,
+        info: MusicInfo,
+        directory: Path,
+) -> tuple[MetaMusic, MusicInfo]:
+    """
+    专辑署名不可用时，以同目录组全部曲目唯一共同的非群星艺人兜底。
+
+    已有 Album Artist、合辑和目录群星署名不进入此回退；单艺人合计仍得到
+    同一结果，因此单艺人专辑的命名与写标签行为保持不变。
+    """
+    if info.album_artist or _album_artist_is_declared(meta, directory):
+        return meta, info
+    artist = _album_artist_intersection(context, key, meta)
+    if not artist:
+        return meta, info
+    meta, info = deepcopy(meta), deepcopy(info)
+    meta.album_artist = info.album_artist = artist
+    meta.field_sources["album_artist"] = info.field_sources["album_artist"] = "album_tags"
+    return meta, info
+
+
+def _simplify_music_group_context(
+    owner: _TransferOwnerBase,
+    meta: MetaMusic,
+    info: MusicInfo,
+    *,
+    local: bool,
+    grouped: bool,
+) -> tuple[MetaMusic, MusicInfo]:
+    """
+    整理本地标签或分组专辑元数据，并同步可能更新的目录上下文。
+    """
+    if not (local or grouped):
+        return meta, info
+    info = cast(MusicInfo, owner._transfer_media_chain()._simplify_recognized_music_info(info))
+    meta = deepcopy(meta)
+    for name in ("title", "artists", "album", "album_artist"):
+        setattr(meta, name, deepcopy(getattr(info, name)))
+    finalized = owner._finalize_recognition_result(
+        info, **({"allow_enrichment": False} if local else {"refresh": True}),
+    )
+    if isinstance(finalized, MusicInfo):
+        info = finalized
+    if not local and grouped and not info.classification and info.album_type == "Album":
+        # 没有装配分类服务的旧调用方保留兼容目录；真实策略结果不能被硬编码覆盖。
+        info.set_library_category("Album")
+    return meta, info
+
+
+def _normalize_music_group_artist_names(
+    owner: _TransferOwnerBase,
+    context: MusicBatchContext,
+    meta: MetaMusic,
+    info: MusicInfo,
+) -> tuple[MetaMusic, MusicInfo]:
+    """
+    使用批次共享的艺人解析器统一标签和命名上下文中的显示名。
+    """
+    media_chain = owner._transfer_media_chain()
+    if context.artist_name_normalizer is None:
+        context.artist_name_normalizer = media_chain._music_artist_name_normalizer()
+    if context.artist_name_normalizer is None:
+        return meta, info
+    info = context.artist_name_normalizer.normalize(info)
+    info = cast(MusicInfo, media_chain._simplify_recognized_music_info(info))
+    meta = deepcopy(meta)
+    for name in ("title", "artists", "album", "album_artist"):
+        setattr(meta, name, deepcopy(getattr(info, name)))
+    return meta, info
+
+
+def _music_album_track_context(
+    owner: _TransferOwnerBase,
+    item: FileItem,
+    meta: MetaMusic,
+    info: MusicInfo,
+) -> tuple[MetaMusic, MusicInfo]:
+    """
+    未逐曲对齐的专辑身份只提供专辑信息，分轨曲名和位置沿用文件证据。
+
+    先保存专辑标题再回填曲目字段，避免名称规范化把包级标题写回每首歌曲。
+    已确认的单曲及整轨 CUE 不进入此回落；没有有效曲名时在文件副作用前拒绝整理。
+    返回独立副本，不修改批次共享的下载或手选媒体对象。
+    """
+    if (
+        info.music_type != MUSIC_ENTITY_ALBUM or meta.music_layout == "image_cue"
+        or not owner._is_audio_file(item)
+    ):
+        return meta, info
+    meta, info = deepcopy(meta), deepcopy(info)
+    info.album = info.album or info.title
+    for name in ("title", "track_number", "disc_number"):
+        setattr(info, name, deepcopy(getattr(meta, name)))
+        info.field_sources.pop(name, None)
+        if name in meta.field_sources:
+            info.field_sources[name] = meta.field_sources[name]
+    if music_track_title_is_weak(meta):
+        meta.organization_error = meta.organization_error or (
+            "专辑曲目未可靠匹配，音频标签和文件名均无法确定曲名，请补充标签或手动选择曲目"
+        )
+        info.organization_error = meta.organization_error
+        logger.warning(f"{item.name} {meta.organization_error}")
+    else:
+        logger.warning(f"{item.name} 未获得可靠的逐曲匹配，保留文件曲名、碟号和曲序：{meta.title}")
+    return meta, info
+
+
+def _finalize_music_group_context(
+    owner: _TransferOwnerBase,
+    context: MusicBatchContext,
+    item: FileItem,
+    meta: Any,
+    info: Optional[Union[MediaInfo, MusicInfo]],
+    *,
+    local: bool,
+    preserve_selection: bool,
+    authoritative: bool = False,
 ) -> tuple[Any, Optional[Union[MediaInfo, MusicInfo]]]:
     """
-    统一同一发行的专辑名称与分类，保留各曲艺人及用户明确选择。
+    统一同一发行的专辑名称、简体展示与分类，保留各曲艺人及用户明确选择。
+
+    ``authoritative`` 为真时，插件专辑级身份已确定为权威来源，本地多音轨标签共识
+    不得再覆盖专辑名称、专辑艺人和总碟数；逐曲曲名、碟号与曲序仍以本地文件为准。
     """
     if not isinstance(meta, MetaMusic) or not isinstance(info, MusicInfo):
         return meta, info
     recognition = info.raw_data.get("recognition")
     if isinstance(recognition, dict) and recognition.get("status") in BLOCKING_MUSIC_RECOGNITION_STATES:
         return meta, info
+    meta, info = _music_album_track_context(owner, item, meta, info)
+    if meta.organization_error:
+        return meta, info
     key = owner._get_file_key(item)
     grouped = key in context.album_main_keys and not preserve_selection
-    if grouped:
-        meta, info = deepcopy(meta), deepcopy(info)
-        evidence = context.album_evidence_by_main_key.get(key)
-        for name in ("album", "album_artist", "total_discs"):
-            value = getattr(evidence, name, None)
-            if value:
-                setattr(meta, name, value)
-                setattr(info, name, value)
-                source = evidence.field_sources.get(name, "album_tags") if evidence else "album_tags"
-                meta.field_sources[name] = info.field_sources[name] = source
-        if meta.year:
-            info.year = meta.year
-        if meta.album_type:
-            info.album_type = meta.album_type
-            info.field_sources["album_type"] = meta.field_sources.get("album_type", "album_tags")
-        elif str(info.album_type or "").casefold() not in {"ep", "broadcast", "other"}:
-            # 未声明具体类型的多音轨标签共识沿用 Album 兜底，不能覆盖已声明的 EP/Single。
-            info.album_type = "Album"
-            info.field_sources["album_type"] = "album_tags"
-        if meta.secondary_types:
-            info.secondary_types = list(meta.secondary_types)
-            info.field_sources["secondary_types"] = meta.field_sources.get("secondary_types", "album_tags")
-    if local or grouped:
-        finalized = owner._finalize_recognition_result(
-            info, **({"allow_enrichment": False} if local else {"refresh": True}),
+    if grouped and not authoritative:
+        meta, info = _apply_grouped_music_album_evidence(context, key, meta, info)
+    if local:
+        meta, info = _apply_release_album_artist_fallback(
+            context, key, meta, info, _release_directory(item),
         )
+    meta, info = _simplify_music_group_context(owner, meta, info, local=local, grouped=grouped)
+    if owner.runtime_config.music_artist_canonical_name:
+        meta, info = _normalize_music_group_artist_names(owner, context, meta, info)
+    return meta, info
+
+
+_MUSICBRAINZ_ID_PATTERN = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+)
+
+
+def _plugin_identity_ids(
+    result: Any,
+) -> tuple[Optional[str], Optional[str], Optional[dict[str, Any]], str]:
+    """
+    从插件返回事件中读取 MusicBrainz 发行组、发行版 ID、专辑级字段包与来源名称。
+    """
+    data = getattr(result, "event_data", None) if result else None
+    if isinstance(data, MusicIdentityResolveEventData):
+        return data.release_group_id, data.release_id, data.mediainfo, data.source or "未知插件"
+    if isinstance(data, dict):
+        return (
+            data.get("release_group_id"),
+            data.get("release_id"),
+            data.get("mediainfo"),
+            data.get("source") or "未知插件",
+        )
+    return None, None, None, "未知插件"
+
+
+def _resolve_plugin_music_identity(
+        owner: _TransferOwnerBase,
+        file_item: FileItem,
+        file_path: Path,
+        file_meta: MetaMusic,
+        track_count: int,
+) -> Optional[dict[str, Any]]:
+    """广播音乐身份解析事件，返回含发行组/发行版 ID、专辑级 mediainfo 与来源的 hint，或 None。"""
+    if not eventmanager.check(ChainEventType.MusicIdentityResolve):
+        return None
+    try:
+        payload = MusicIdentityResolveEventData(
+            fileitem=file_item,
+            path=str(file_path),
+            directory=str(file_path.parent),
+            title=file_meta.title,
+            album=file_meta.album,
+            album_artist=file_meta.album_artist,
+            artists=list(file_meta.artists or []),
+            year=file_meta.year,
+            isrc=file_meta.isrc,
+            track_number=file_meta.track_number,
+            disc_number=file_meta.disc_number,
+            duration=file_meta.duration,
+            album_type=file_meta.album_type,
+            music_type=file_meta.music_type,
+            track_count=track_count,
+        )
+        result = eventmanager.send_event(ChainEventType.MusicIdentityResolve, payload)
+        release_group_id, release_id, mediainfo, source = _plugin_identity_ids(result)
+        raw_ids = [value for value in (release_group_id, release_id) if value]
+        if not raw_ids:
+            return None
+        if not all(isinstance(value, str) and _MUSICBRAINZ_ID_PATTERN.match(value) for value in raw_ids):
+            logger.warning(f"{file_path.name} 插件提供的音乐身份不是合法 MusicBrainz ID，已忽略：{release_id or release_group_id}")
+            return None
+        hint = {
+            "release_group_id": release_group_id,
+            "release_id": release_id,
+            "mediainfo": mediainfo if isinstance(mediainfo, dict) and mediainfo else None,
+            "source": source,
+        }
+        logger.info(f"{file_path.name} 插件提供音乐身份：{source} {release_id or release_group_id}")
+        return hint
+    except Exception as err:  # pylint: disable=broad-except
+        logger.warning(f"{file_path.name} 插件音乐身份解析失败，回落原有流程：{err}")
+        return None
+
+
+def _apply_plugin_identity(
+        owner: _TransferOwnerBase,
+        file_item: FileItem,
+        file_path: Path,
+        file_meta: MetaMusic,
+        hint: dict[str, Any],
+) -> Optional[tuple[MetaMusic, MusicInfo]]:
+    """
+    以插件给出的 MusicBrainz ID 触发原生专辑目录识别，逐曲对位成功后按手动选定语义合并；
+    逐曲对位失败时退回插件回写的专辑级 mediainfo 身份兜底，仍然不可用则回落原有流程。
+    """
+    for key, hint_value in (
+            ("musicbrainz_release_id", hint.get("release_id")),
+            ("musicbrainz_release_group_id", hint.get("release_group_id")),
+    ):
+        current = getattr(file_meta, key, None)
+        if current and hint_value and str(current).casefold() != str(hint_value).casefold():
+            logger.debug(f"{file_path.name} 本地标签已有不同发行身份，忽略插件音乐身份")
+            return None
+    release_group_id = hint.get("release_group_id") or hint.get("release_id") or ""
+    # 第一段（B）：原生目录识别 + 严格逐曲对位，成功即以手动选定发行版语义合并。
+    media_chain = owner._transfer_media_chain()
+    album = media_chain.get_music_album(
+        MediaSource.MusicBrainz,
+        release_group_id,
+        musicbrainz_release_id=hint.get("release_id"),
+    )
+    if not album or not album.tracks:
+        logger.debug(f"{file_path.name} 插件音乐身份取专辑详情失败，回落原有流程")
+    else:
+        try:
+            aligned = media_chain._align_selected_music_album([file_path], album, track_match="strict")
+        except Exception as err:  # pylint: disable=broad-except
+            logger.debug(f"{file_path.name} 插件音乐身份曲目对位失败，回落原有流程：{err}")
+        else:
+            info = aligned.get(str(file_path.resolve()))
+            if info and info.media_id:
+                return cast(
+                    tuple[MetaMusic, MusicInfo],
+                    owner._merge_music_track_context(file_meta, info, selected_release=True),
+                )
+            logger.debug(f"{file_path.name} 插件音乐身份未能对位到具体曲目，回落原有流程")
+    # 第二段（A）：逐曲对位失败时，采用插件回写的专辑级身份作为权威兜底。
+    try:
+        mediainfo = hint.get("mediainfo")
+        if not mediainfo:
+            return None
+        info = MusicInfo.from_dict(mediainfo)
+        info.media_source = MediaSource.MusicBrainz
+        if not info.media_id:
+            info.media_id = release_group_id
+        info.raw_data["music_identity_authoritative"] = True
+        info.raw_data["music_identity_source"] = hint.get("source")
+        finalized = owner._finalize_recognition_result(info, allow_enrichment=False)
         if isinstance(finalized, MusicInfo):
             info = finalized
-        if not local and grouped and not info.classification and info.album_type == "Album":
-            # 没有装配分类服务的旧调用方保留兼容目录；真实策略结果不能被硬编码覆盖。
-            info.set_library_category("Album")
-    return meta, info
+        logger.info(f"{file_path.name} 插件音乐身份逐曲对位失败，采用专辑级身份兜底：{release_group_id}")
+        return cast(
+            tuple[MetaMusic, MusicInfo],
+            owner._merge_music_track_context(file_meta, info, selected_release=False),
+        )
+    except Exception as err:  # pylint: disable=broad-except
+        logger.debug(f"{file_path.name} 插件音乐身份专辑级兜底失败，回落原有流程：{err}")
+        return None
+
+
+def _apply_cue_music_context(
+        file_meta: Any,
+        task_mediainfo: Optional[Union[MediaInfo, MusicInfo]],
+        cue_meta: MetaMusic,
+        selected_context: bool,
+) -> Any:
+    """
+    用整轨 CUE 结构覆盖本地元数据；已选中上下文时只合并 CUE 结构并保留原错误。
+    """
+    incoming_error = file_meta.organization_error if isinstance(file_meta, MetaMusic) else None
+    if selected_context and isinstance(file_meta, MetaMusic):
+        file_meta = deepcopy(file_meta)
+        for name in ("music_layout", "cue_filename", "cue_tracks", "organization_error"):
+            setattr(file_meta, name, deepcopy(getattr(cue_meta, name)))
+        if cue_meta.music_layout == "image_cue":
+            file_meta.track_number = None
+            if isinstance(task_mediainfo, MusicInfo) and task_mediainfo.music_type != "album":
+                file_meta.organization_error = "整轨 CUE 包含多首歌曲，请选择专辑身份整理"
+    else:
+        file_meta = deepcopy(cue_meta)
+    if incoming_error:
+        file_meta.organization_error = incoming_error
+    return file_meta
+
+
+def _apply_plugin_music_identity_context(
+        owner: _TransferOwnerBase,
+        *,
+        task_mediainfo: Optional[Union[MediaInfo, MusicInfo]],
+        batch_context: MusicBatchContext,
+        file_item: FileItem,
+        file_path: Path,
+        file_meta: Any,
+) -> Optional[tuple[MetaMusic, MusicInfo]]:
+    """
+    本地无识别结果时向插件请求音乐身份并应用；
+    未触发、插件未给出可用身份或逐曲对位失败时返回 None，回落原有流程。
+    """
+    if (
+            task_mediainfo
+            or not isinstance(file_meta, MetaMusic)
+            or file_item.storage != "local"
+    ):
+        return None
+    hint = _resolve_plugin_music_identity(
+        owner, file_item, file_path, file_meta,
+        track_count=len(batch_context.tags_by_file) or 1,
+    )
+    if not hint:
+        return None
+    plugin_context = _apply_plugin_identity(owner, file_item, file_path, file_meta, hint)
+    if not plugin_context:
+        logger.debug(f"{file_path.name} 插件音乐身份未通过对位，回落原有流程")
+    return plugin_context
 
 
 def resolve_music_batch_file_context(
@@ -876,19 +1271,19 @@ def resolve_music_batch_file_context(
     selected_context = task_mediainfo is not None
     cue_meta = batch_context.cue_by_main_key.get(file_key)
     if cue_meta:
-        incoming_error = file_meta.organization_error if isinstance(file_meta, MetaMusic) else None
-        if selected_context and isinstance(file_meta, MetaMusic):
-            file_meta = deepcopy(file_meta)
-            for name in ("music_layout", "cue_filename", "cue_tracks", "organization_error"):
-                setattr(file_meta, name, deepcopy(getattr(cue_meta, name)))
-            if cue_meta.music_layout == "image_cue":
-                file_meta.track_number = None
-                if isinstance(task_mediainfo, MusicInfo) and task_mediainfo.music_type != "album":
-                    file_meta.organization_error = "整轨 CUE 包含多首歌曲，请选择专辑身份整理"
-        else:
-            file_meta = deepcopy(cue_meta)
-        if incoming_error:
-            file_meta.organization_error = incoming_error
+        file_meta = _apply_cue_music_context(
+            file_meta, task_mediainfo, cue_meta, selected_context,
+        )
+    plugin_context = _apply_plugin_music_identity_context(
+        owner,
+        task_mediainfo=task_mediainfo,
+        batch_context=batch_context,
+        file_item=file_item,
+        file_path=file_path,
+        file_meta=file_meta,
+    )
+    if plugin_context:
+        file_meta, task_mediainfo = plugin_context
     local_context = (
         _local_music_context(owner, file_item, file_path, batch_context, file_meta)
         if not task_mediainfo and isinstance(file_meta, MetaMusic)
@@ -902,7 +1297,7 @@ def resolve_music_batch_file_context(
             file_meta,
             batch_context.album_evidence_by_main_key.get(file_key),
         )
-        if discard_shared_identity and not local_context:
+        if discard_shared_identity and not local_context and not plugin_context:
             file_meta = _apply_music_directory_year(file_meta, file_path)
     if not task_mediainfo and isinstance(file_meta, MetaMusic):
         file_meta, task_mediainfo = _recognize_music_batch_file(
@@ -916,7 +1311,7 @@ def resolve_music_batch_file_context(
             release_regions=release_regions,
             release_scripts=release_scripts,
         )
-    if discard_shared_identity and not local_context and isinstance(file_meta, MetaMusic):
+    if discard_shared_identity and not local_context and not plugin_context and isinstance(file_meta, MetaMusic):
         # 目录年份是当前下载包/发行目录的本地强证据。目录级或逐曲远端识别
         # 可能再次用再版年份覆盖前面已经纠正的年份，因此在所有识别层结束后
         # 重放一次目录年份约束。显式指定 MusicBrainz 身份时不会进入此分支。
@@ -926,7 +1321,12 @@ def resolve_music_batch_file_context(
             task_mediainfo.year = file_meta.year
     file_meta, task_mediainfo = _finalize_music_group_context(
         owner, batch_context, file_item, file_meta, task_mediainfo,
-        local=bool(local_context), preserve_selection=selected_context,
+        local=bool(local_context), preserve_selection=selected_context or bool(plugin_context),
+        authoritative=bool(
+            plugin_context
+            and isinstance(plugin_context[1], MusicInfo)
+            and plugin_context[1].raw_data.get("music_identity_authoritative")
+        ),
     )
     if (
             owner._is_audio_file(file_item)

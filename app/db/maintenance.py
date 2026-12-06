@@ -17,7 +17,9 @@ from app.db.models.message import Message
 from app.db.models.outbox import OutboxMessage
 from app.db.models.siteuserdata import SiteUserData
 from app.db.models.subscribehistory import SubscribeHistory
+from app.db.models.subscriptionsearch import SubscriptionSearchBatch, SubscriptionSearchTask
 from app.db.models.transferhistory import TransferHistory
+from app.db.oper.subscribeactivity import SubscribeActivityOper
 from app.db.uow import SqlAlchemyUnitOfWork
 
 
@@ -102,14 +104,31 @@ class DatabaseCleanupRepository:
     @staticmethod
     def delete_subscribe_history(db: Any, cutoff: str, limit: int) -> int:
         """
-        分批删除超过用户保留期的已完成订阅快照。
+        分批删除过期订阅历史，并在同一事务回收已无归属的活动。
         """
-        return DatabaseCleanupRepository._delete_selected_ids(
-            db=db,
-            model=SubscribeHistory,
-            condition=SubscribeHistory.date < cutoff,
-            limit=limit,
+        records = db.execute(
+            select(SubscribeHistory.id, SubscribeHistory.activity_key)
+            .where(SubscribeHistory.date < cutoff)
+            .order_by(SubscribeHistory.date.asc(), SubscribeHistory.id.asc())
+            .limit(limit)
+        ).all()
+        if not records:
+            return 0
+        history_ids = [record.id for record in records]
+        affected = execute_dml(
+            db,
+            delete(SubscribeHistory).where(SubscribeHistory.id.in_(history_ids)),
+            execution_options={"synchronize_session": False},
         )
+        SubscribeActivityOper.reclaim_keys(db, [record.activity_key for record in records])
+        return affected
+
+    @staticmethod
+    def delete_subscribe_activity_orphans(db: Any, limit: int) -> int:
+        """
+        有界回收已无订阅和完成历史归属的活动。
+        """
+        return SubscribeActivityOper.reclaim_orphans(db, limit)
 
     @staticmethod
     def delete_agent_chats(db: Any, cutoff: str, limit: int) -> int:
@@ -129,7 +148,7 @@ class DatabaseCleanupRepository:
         ids = list(db.execute(
             select(AgentChat.id).where(
                 AgentChat.updated_at < cutoff, ~task_reference, ~invocation_reference,
-            ).order_by(AgentChat.id).limit(limit)
+            ).order_by(AgentChat.updated_at.asc(), AgentChat.id.asc()).limit(limit)
         ).scalars())
         if not ids:
             return 0
@@ -181,6 +200,42 @@ class DatabaseCleanupRepository:
                 (AgentTaskRun.started_at < cutoff)
                 & (AgentTaskRun.status != "running")
                 & ~latest_run_reference
+            ),
+            limit=limit,
+        )
+
+    @staticmethod
+    def delete_subscription_search_tasks(db: Any, cutoff: str, limit: int) -> int:
+        """
+        清理已过期且处于终态的订阅搜索任务，保留排队、运行中及站点限流等待记录。
+        """
+        return DatabaseCleanupRepository._delete_selected_ids(
+            db=db,
+            model=SubscriptionSearchTask,
+            condition=(
+                SubscriptionSearchTask.state.in_(("completed", "failed", "cancelled", "skipped"))
+                & (SubscriptionSearchTask.updated_at < cutoff)
+            ),
+            limit=limit,
+        )
+
+    @staticmethod
+    def delete_subscription_search_batches(db: Any, cutoff: str, limit: int) -> int:
+        """
+        清理已过期、处于终态且无残留子任务的订阅搜索批次。
+        """
+        task_reference = exists(
+            select(SubscriptionSearchTask.id).where(
+                SubscriptionSearchTask.batch_id == SubscriptionSearchBatch.batch_id
+            )
+        )
+        return DatabaseCleanupRepository._delete_selected_ids(
+            db=db,
+            model=SubscriptionSearchBatch,
+            condition=(
+                SubscriptionSearchBatch.state.in_(("completed", "failed", "cancelled", "skipped"))
+                & (SubscriptionSearchBatch.updated_at < cutoff)
+                & ~task_reference
             ),
             limit=limit,
         )

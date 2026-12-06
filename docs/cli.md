@@ -287,6 +287,12 @@ moviepilot setup --config-dir /path/to/moviepilot-config
   官方端点已公布的服务端联网搜索能力，第三方兼容端点不会被自动误判。
 - 下载目录按下载器内部路径原样保存，可用于远程下载器和路径映射；向导不会在本机解析或创建它。
   媒体库目录是 MoviePilot 本地路径，向导会确保其存在。
+  V3 的保存路径需位于已配置的下载目录内。Windows 下载目录可填写 `F:\downloads\qb`
+  或 `F:/downloads/qb`，提交时统一使用正斜杠；不能填写盘符相对路径或 `..`。
+  两端路径不同时，可在下载器路径映射中把 MoviePilot 的目录（如 `/downloads/nuc`）映射到
+  Windows 下载器目录 `F:\downloads\qb`，订阅选择 MoviePilot 一侧的目录。
+  仅提交远程下载任务不需要 SMB；如需 MoviePilot 整理下载文件，存储路径还需能够实际访问文件，
+  可使用已挂载目录或配置对应的 SMB 存储。
 - 用户站点认证
   可按需选择认证站点，并按站点要求填写用户名、UID、Passkey 等参数
 - 开机自启
@@ -525,6 +531,8 @@ moviepilot config set LYRICS_BATCH_TIMEOUT 120
 moviepilot config set LYRICS_PROVIDER_RETRY_MAX_WAIT 5
 moviepilot config set RMT_LYRICSEXT .lrc,.lyrics
 moviepilot config set MUSIC_METADATA_TO_SIMPLIFIED true
+moviepilot config set MUSIC_ARTIST_CANONICAL_NAME true
+moviepilot config set MUSIC_ARTIST_NAME_FALLBACK zh_then_latin
 moviepilot config set MUSIC_LYRICS_TO_SIMPLIFIED true
 moviepilot config set MUSIC_LOCAL_COVER_ENABLE true
 moviepilot config set MUSIC_COVER_FILE_PATTERNS 'cover.jpg,folder.jpg,front.jpg,*.png'
@@ -557,13 +565,20 @@ moviepilot config describe API_TOKEN --show-secrets
 - `LRCLIB_BASE_URL` 默认使用官方实例，也可指向兼容 LRCLIB API 的自建实例；`LYRICS_BATCH_TIMEOUT` 限制单次专辑刮削的在线歌词总预算，`LYRICS_PROVIDER_RETRY_MAX_WAIT` 决定长 `Retry-After` 进入来源冷却而非阻塞批次
 - `AMLL_BASE_URL` 默认使用无需 API Key 的 AMLL TTML API，也可指向兼容原生接口的自建实例。来源优先按 ISRC 查询，再严格核对歌曲、艺术家及已有专辑信息；下载的 TTML 主唱时间轴转换为 Lyricsfile 和 LRC，限流时短暂冷却并让其他歌词来源继续处理
 - `THEAUDIODB_API_KEY` 用于音乐元数据及纯文本歌词兜底，默认 `123` 为官方公开 V1 Key；额外歌词来源可通过插件提供，接入方式见[歌词插件开发说明](https://github.com/jxxghp/MoviePilot-Plugins/blob/main/docs/faq/21-register-lyrics-provider.md)
-- `MUSIC_METADATA_TO_SIMPLIFIED` 默认开启；开启后会将识别结果中的曲名、艺术家、专辑和分类等标准音乐元数据转换为简体中文，不转换歌词与来源原始响应
+- `MUSIC_METADATA_TO_SIMPLIFIED` 默认开启；开启后会将在线识别及本地标签、CUE 整理中的曲名、艺术家、专辑和分类等标准音乐元数据转换为简体中文，命名与音频标签使用同一结果，不转换歌词、来源原始响应或音乐身份标识。关闭后保留原文；已有音频标签需要按刮削策略重新写入
+- `MUSIC_ARTIST_CANONICAL_NAME` 默认关闭；开启后，音乐整理会先按 MusicBrainz Artist 规范名归一艺人，再应用繁转简。已知 MusicBrainz ID 优先用于精确查询；其他来源按规范名或别名精确匹配，存在歧义或服务不可用时保留原名。艺人映射会持久化复用；多艺人专辑的 `ALBUMARTIST` 取首位艺人，完整合作艺人仍保留在 `ARTIST`。该开关可能增加 MusicBrainz 请求与整理耗时。
+- 支持「主名（括号别名或说明）」署名，含全角和嵌套圆括号。整名优先，主名须唯一命中；括号若命中另一身份则保留原名，只有 MusicBrainz 明确记录的所属团体可作为说明。括号不成对、主名过短或查询未完成时不做弱回退。确认后保存完整来源署名，继续沿用显示名策略和人工覆盖；已有目录不会自动合并，需重新整理。
+- `MUSIC_ARTIST_NAME_FALLBACK` 控制规范名为非汉字、非拉丁文字时的显示别名选择：`zh_then_latin`（默认）优先中文再拉丁，`latin_then_zh` 优先拉丁再中文，`none` 保留规范名。汉字和拉丁规范名始终优先保留。MusicBrainz 别名按语言、别名类型、primary、长度和字典序稳定排序；`musicartistalias.display_name` 可存放单个艺人的人工覆盖显示名。
 - `MUSIC_COVER_FILE_PATTERNS` 控制同目录音乐封面的文件名匹配与选择顺序，逗号分隔、大小写不敏感；附加文件整理和内嵌封面回退共用此配置
 - `RMT_LYRICSEXT` 控制目录监控、工作流扫描和整理链识别的歌词文件后缀，逗号分隔，默认 `.lrc`；音乐仍兼容历史 `.txt` 和 `.lyricsfile.yaml` 旁挂文件
 - `MUSIC_LYRICS_TO_SIMPLIFIED` 默认关闭，独立控制生成的 `.lrc` / `.txt` 歌词正文转简体；时间轴、LRC 标签及来源 Lyricsfile 保持原样。已有歌词仍遵循原刮削策略，需要转换时选择“总是刮削”重新刮削
 - `MUSIC_RELEASE_REGION_PRIORITY` 与 `MUSIC_RELEASE_SCRIPT_PRIORITY` 分别使用逗号分隔的 ISO 3166-1 地区代码和 ISO 15924 文字代码；仅在 MusicBrainz 候选结构同样可信时作为发行版本排序依据，最多使用前三项
 - `MUSIC_TRACK_MATCH` 控制自动整理音乐专辑（及配套专辑刮削）的曲目对齐方式，支持 `strict`（默认，严格校验时长与曲目唯一对位，失败挂起待手动）、`fallback_ignore_duration`（优先严格校验，仅在严格对位未命中时回落忽略时长重试，严格多版本歧义仍保持挂起）和 `ignore_duration`（直接跳过物理时长比较，按曲名、碟号与曲序做双向唯一对位）；不会启用按文件顺序盲套
 - `config describe` 显示单个配置项的类型、默认值和当前值
+
+音乐标签写入时，`DATE` 优先使用发行年份，其次使用展示年份或首发年份；首发年份仍单独保存在
+`ORIGINALDATE`。只有 `YEAR` 的 FLAC 等文本标签文件会补齐 `DATE`，其他容器使用各自的原生日期字段；
+同年的完整日期不会被截断成年份，标签仍遵循原有补缺或覆盖策略。
 
 ## 数据库备份命令
 

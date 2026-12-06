@@ -278,6 +278,9 @@ _LIST_SCALAR_OPERATIONS: tuple[SettingOperation, ...] = (
 _OBJECT_OPERATIONS: tuple[SettingOperation, ...] = ("replace", "merge_dict")
 
 SYSTEMCONFIG_CONTRACTS: dict[SystemConfigKey, _SystemConfigContract] = {
+    SystemConfigKey.NativePasskeyInstanceUrls: _internal_contract(
+        "authentication", Optional[list[str]]
+    ),
     SystemConfigKey.Downloaders: _contract(
         "downloaders",
         Optional[list[DownloaderConf]],
@@ -352,6 +355,12 @@ SYSTEMCONFIG_CONTRACTS: dict[SystemConfigKey, _SystemConfigContract] = {
         Optional[list[str] | str],
         operations=("replace",),
         examples=([], ["{title}", "{year}"]),
+    ),
+    SystemConfigKey.ContentVariantRules: _contract(
+        "recognition_words",
+        Optional[list[str] | str],
+        operations=("replace",),
+        examples=([], ["万事屋 => House", "跑男的料 => Extra"]),
     ),
     SystemConfigKey.CustomIdentifiers: _managed_contract(
         "recognition_words",

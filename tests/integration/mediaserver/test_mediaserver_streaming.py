@@ -766,6 +766,9 @@ def test_audio_file_stream_exposes_standard_mime_and_progressive_chunks(
     assert head_resp.headers["content-length"] == str(len(payload))
 
     async def collect(resp) -> list[bytes]:
+        """
+        完整读取异步响应流，用于验证空 HEAD 响应及渐进分块。
+        """
         return [chunk async for chunk in resp.body_iterator]
 
     assert asyncio.run(collect(head_resp)) == []
@@ -827,15 +830,28 @@ def test_remote_storage_smb_and_http_progressive_stream_tickets(
     monkeypatch.setattr(mediaserver, "_ensure_manage_storage_item", lambda fileitem, _user: fileitem)
 
     class _FakeStorageChain:
+        """
+        隔离远端存储 I/O，提供 SMB 句柄与 OpenList 直链两类流能力。
+        """
+
         def supports_file_stream(self, storage: str) -> bool:
+            """
+            仅声明本用例覆盖的两个旧存储类型。
+            """
             return storage in {"smb", "alist"}
 
         def get_file_stream_url(self, fileitem):
+            """
+            返回 OpenList 的固定直链及请求头，其他类型没有直链。
+            """
             if fileitem.storage == "alist":
                 return ("https://cdn.example.com/movie.mp4", {"Referer": "https://alist.example.com/"})
             return None
 
         def open_file_stream(self, fileitem):
+            """
+            为 SMB 提供可定位的内存文件句柄及长度。
+            """
             if fileitem.storage == "smb":
                 return io.BytesIO(payload), len(payload)
             return None
@@ -912,6 +928,7 @@ def test_smb_open_file_stream_branches(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     import io
     import sys
+    import threading
     import types
 
     from app.modules.filemanager.storages.smb import SMB
@@ -919,13 +936,17 @@ def test_smb_open_file_stream_branches(monkeypatch: pytest.MonkeyPatch) -> None:
 
     storage = SMB.__new__(SMB)
     storage._connected = False  # noqa: SLF001
+    storage._connection_lock = threading.RLock()  # noqa: SLF001
     monkeypatch.setattr(storage, "_check_connection", lambda: None)
+    monkeypatch.setattr(storage, "_connection_options", lambda: {"connection_cache": {}})
     monkeypatch.setattr(storage, "_normalize_path", lambda p: f"\\\\nas\\share\\{p.lstrip('/')}")
 
     fake_stream = io.BytesIO(b"hello-smb")
     fake_smbclient = types.SimpleNamespace(
-        stat=lambda _p: SimpleNamespace(st_size=9),
-        open_file=lambda _p, mode="rb": fake_stream if mode == "rb" else None,
+        stat=lambda _p, **_connection: SimpleNamespace(st_size=9),
+        open_file=lambda _p, mode="rb", share_access=None, **_connection: (
+            fake_stream if mode == "rb" and share_access == "rwd" else None
+        ),
     )
     monkeypatch.setitem(sys.modules, "smbclient", fake_smbclient)
 
@@ -934,13 +955,16 @@ def test_smb_open_file_stream_branches(monkeypatch: pytest.MonkeyPatch) -> None:
     result = storage.open_file_stream(FileItem(storage="smb", type="file", path="/movies/a.mp4", name="a.mp4"))
     assert result == (fake_stream, 9)
 
-    def _boom(_p: str):
+    def _boom(_p: str, **_connection):
+        """
+        模拟携带实例连接参数的 SDK 查询失败。
+        """
         raise OSError("smb broken")
 
     monkeypatch.setitem(
         sys.modules,
         "smbclient",
-        types.SimpleNamespace(stat=_boom, open_file=lambda _p, mode="rb": None),
+        types.SimpleNamespace(stat=_boom, open_file=lambda _p, mode="rb", **_kwargs: None),
     )
     assert storage.open_file_stream(FileItem(storage="smb", type="file", path="/movies/a.mp4", name="a.mp4")) is None
 
@@ -983,6 +1007,9 @@ def test_open_upstream_stream_retries_self_signed_tls_only_for_configured_hosts(
     insecure_client = Mock(get_stream=Mock(return_value=ok_ctx))
 
     def fake_request_utils(**kwargs):
+        """
+        按 TLS 校验设置提供严格失败或内网兼容成功的请求边界。
+        """
         return strict_client if kwargs.get("verify", True) else insecure_client
 
     monkeypatch.setattr(mediastream, "RequestUtils", fake_request_utils)
@@ -1008,3 +1035,41 @@ def test_open_upstream_stream_retries_self_signed_tls_only_for_configured_hosts(
     assert external_err.value.status_code == 502
     insecure_client.get_stream.assert_not_called()
     strict_client.close.assert_called_once()
+
+
+@pytest.mark.parametrize("media_source_id,expected", [(None, [0, 90000]), ("main", [0, 90000]), ("cut", [0, 45000]), ("other", [])])
+def test_stream_info_returns_chapters_for_selected_version(
+    monkeypatch: pytest.MonkeyPatch, media_source_id: Optional[str], expected: list[int]
+) -> None:
+    """
+    章节遵循当前播放版本，不把默认剪辑章节复制到其它版本，也不改变用户详情查询边界。
+    """
+    from app.schemas.mediaserver import MediaServerChapter, MediaServerItemDetail, MediaServerMediaSource
+
+    detail = MediaServerItemDetail(
+        item_id="episode", title="第一集", item_type="Episode", duration_ms=600000,
+        chapters=[MediaServerChapter(start_ms=0, title="Opening"), MediaServerChapter(start_ms=90000, title="正片")],
+        media_sources=[MediaServerMediaSource(id="main"), MediaServerMediaSource(id="cut", chapters=[
+            MediaServerChapter(start_ms=0), MediaServerChapter(start_ms=45000, title="剪辑版正片")]), MediaServerMediaSource(id="other")],
+    )
+    chain = Mock()
+    chain.item_detail.return_value = detail
+    monkeypatch.setattr(mediaserver, "MediaServerChain", lambda: chain)
+    monkeypatch.setattr(mediaserver, "_resolve_stream_item", lambda *_args, **_kwargs: (
+        "Emby", MediaServerItem(item_id="episode", title="第一集", item_type="Episode"), None))
+    monkeypatch.setattr(mediaserver, "_playback_source", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(mediaserver, "_prepare_manifest_playback_session", lambda **_kwargs: (None, "emby", None))
+    monkeypatch.setattr(mediaserver, "_build_manifest_playback_routes", lambda **_kwargs: [])
+    app = FastAPI()
+    app.include_router(mediaserver.router, prefix="/api/v1/mediaserver")
+    app.dependency_overrides[mediaserver.verify_token] = lambda: TokenPayload(sub=1, username="reader")
+    with TestClient(app) as client:
+        params = {"itemid": "episode", "server": "Emby"}
+        if media_source_id:
+            params["media_source_id"] = media_source_id
+        response = client.get("/api/v1/mediaserver/stream-info", params=params)
+    assert response.status_code == 200
+    chapters = response.json()["data"]["chapters"]
+    assert [chapter["start_ms"] for chapter in chapters] == expected
+    assert all(chapter["image_url"] is None for chapter in chapters)
+    chain.item_detail.assert_called_once_with(server="Emby", item_id="episode", username="reader")

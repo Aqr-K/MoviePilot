@@ -129,14 +129,17 @@ FROZEN_EGRESS_FINGERPRINT_BY_EDGE = {
     ("app.adapters.network.feishu", "websocket"): "95aca65eed288e0c7654ab49aad6c535d9313d5e38c44b1cb1768dcdfc772453",
     # SMB 原有读写经同一 owner 的故障包装器调用；新增 delete_session 仅移除失效主机缓存。
     # smbprotocol 新绑定只识别断线异常和状态码，没有新增外连调用方或传输库。
-    ("app.modules.filemanager.storages.smb", "smbclient"): "9b4df1be8c63c2c8ece658f5c5ebe65f3f7e28fc1c1e926abd790cb81ea95d42",
+    # 删除两处进程全局 reset_connection_cache；关闭只收敛实例私有连接，没有新增 SDK 出口。
+    ("app.modules.filemanager.storages.smb", "smbclient"): "f23c19df77c5107e5cff06837e7fb0f5995eb6d6f80ceb6fd37f64b18efbbf53",
     ("app.modules.filemanager.storages.smb", "smbprotocol"): "f1c9ba18714734a3287d273ecacc9777fdd1d8f5918e95b5003e3a84a518ed6f",
     ("app.modules.filemanager.storages.u115", "oss2"): "f7b89c8ae6dad2603f0a9e0caaa159769aef5b3581d7e728f62445b979366eae",
     ("app.modules.jellyfin.jellyfin", "requests"): "5c46d09ca9a4bcc0bae21ca5d554ef09baa3f901c562b27c5f5ee1439c7746b5",
     # 补充现有 SDK 返回类型导入；未增加客户端或请求路径。
     # 新增 LibrarySection 类型绑定以描述音乐查询；SDK 外连操作集合保持一致。
     # 搜索新增音乐/媒体库条目及按库筛选时仍只经由已持有的 Plex SDK。
-    ("app.modules.plex.plex", "plexapi"): "27343fdd0761e0be7090b4dbf3b2f39cab07116f5c9435d2e2454e5f4af7a976",
+    # 最新入库为绑定账号创建独立 SDK 客户端；仍只连接该媒体服务器，不修改共享客户端。
+    # 媒体库查询复用同一账号隔离策略，新调用仅在 Plex._browse_client 内使用既有 SDK。
+    ("app.modules.plex.plex", "plexapi"): "4e95a406dbd57e9ff44ccac8b1653ec7e487c9d30c9dacb0d3441d739e90fb5b",
     ("app.modules.plex.plex", "requests"): "e49c0856fd6c99a3409850898aac7e6e3fa611d4e91546634c178fbfd244e8da",
     ("app.modules.qbittorrent.qbittorrent", "qbittorrentapi"): "b2f5a27f0c54cf95ed42fe99848fd6c9c0641caca8bc4ff8006a411cb427066d",
     ("app.modules.qqbot.gateway", "websocket"): "6f6b7d61f3a95e620e67c450d544f0aa077f087a188d98f32e4501d94c6b37ae",

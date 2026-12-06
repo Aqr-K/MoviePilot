@@ -4,7 +4,7 @@
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, cast
+from typing import TYPE_CHECKING, Callable, cast
 
 from app.application.configuration import (
     ApiRuntimeConfig,
@@ -44,6 +44,9 @@ from app.runtime.settings import (
     reset_runtime_setting_ports,
 )
 from app.schemas.types import MediaType
+
+if TYPE_CHECKING:
+    from app.application.messaging.channel.platform import ChannelPlatformCatalog
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,6 +105,7 @@ async def compose_configuration(
             api=lambda: build_api_runtime_config(settings),
             scheduler=lambda: build_scheduler_runtime_config(settings),
             chain=lambda: build_chain_runtime_config(settings),
+            channels=build_channel_platform_catalog,
         ),
         settings=RuntimeSettingsService(settings),
     )
@@ -182,6 +186,10 @@ def build_api_runtime_config(settings: Settings) -> ApiRuntimeConfig:
         app_domain=settings.APP_DOMAIN,
         nginx_port=settings.NGINX_PORT,
         passkey_require_uv=settings.PASSKEY_REQUIRE_UV,
+        passkey_native_ios_origin=settings.PASSKEY_NATIVE_IOS_ORIGIN,
+        passkey_native_android_origin=settings.PASSKEY_NATIVE_ANDROID_ORIGIN,
+        passkey_native_harmony_origin=settings.PASSKEY_NATIVE_HARMONY_ORIGIN,
+        passkey_native_instance_urls=settings.PASSKEY_NATIVE_INSTANCE_URLS,
     )
 
 
@@ -285,6 +293,8 @@ def build_chain_runtime_config(settings: Settings) -> ChainRuntimeConfig:
         scrap_image_alias=settings.SCRAP_IMAGE_ALIAS,
         scrap_4k_background=settings.SCRAP_4K_BACKGROUND,
         music_metadata_to_simplified=settings.MUSIC_METADATA_TO_SIMPLIFIED,
+        music_artist_canonical_name=settings.MUSIC_ARTIST_CANONICAL_NAME,
+        music_artist_name_fallback=settings.MUSIC_ARTIST_NAME_FALLBACK,
         music_lyrics_to_simplified=settings.MUSIC_LYRICS_TO_SIMPLIFIED,
         music_cue_enable=settings.MUSIC_CUE_ENABLE,
         music_track_match=normalize_music_track_match_setting(settings.MUSIC_TRACK_MATCH),
@@ -355,3 +365,11 @@ def build_chain_runtime_config(settings: Settings) -> ChainRuntimeConfig:
         cache_path=settings.CACHE_PATH,
         global_image_cache_days=settings.GLOBAL_IMAGE_CACHE_DAYS,
     )
+
+
+def build_channel_platform_catalog() -> "ChannelPlatformCatalog":
+    """
+    首次需要平台目录时才装配既有模块清单，冷导入不触发模块发现。
+    """
+    from app.runtime.extensions.module.channel import build_channel_platform_catalog as build
+    return build()
