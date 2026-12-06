@@ -129,7 +129,8 @@ FROZEN_EGRESS_FINGERPRINT_BY_EDGE = {
     ("app.adapters.network.feishu", "websocket"): "95aca65eed288e0c7654ab49aad6c535d9313d5e38c44b1cb1768dcdfc772453",
     # SMB 原有读写经同一 owner 的故障包装器调用；新增 delete_session 仅移除失效主机缓存。
     # smbprotocol 新绑定只识别断线异常和状态码，没有新增外连调用方或传输库。
-    ("app.modules.filemanager.storages.smb", "smbclient"): "9b4df1be8c63c2c8ece658f5c5ebe65f3f7e28fc1c1e926abd790cb81ea95d42",
+    # 删除两处进程全局 reset_connection_cache；关闭只收敛实例私有连接，没有新增 SDK 出口。
+    ("app.modules.filemanager.storages.smb", "smbclient"): "f23c19df77c5107e5cff06837e7fb0f5995eb6d6f80ceb6fd37f64b18efbbf53",
     ("app.modules.filemanager.storages.smb", "smbprotocol"): "f1c9ba18714734a3287d273ecacc9777fdd1d8f5918e95b5003e3a84a518ed6f",
     ("app.modules.filemanager.storages.u115", "oss2"): "f7b89c8ae6dad2603f0a9e0caaa159769aef5b3581d7e728f62445b979366eae",
     ("app.modules.jellyfin.jellyfin", "requests"): "5c46d09ca9a4bcc0bae21ca5d554ef09baa3f901c562b27c5f5ee1439c7746b5",
@@ -147,7 +148,7 @@ FROZEN_EGRESS_FINGERPRINT_BY_EDGE = {
     ("app.modules.rtorrent.rtorrent", "xmlrpc.client.ServerProxy"): "2ac64b5670c930bc28bb2135cc4b73891c1cae01a74a9586f74e302878c45c85",
     # Slack 客户端守卫和返回类型收紧后，扫描器保留了完整调用面；传输边界未增加。
     ("app.modules.slack.slack", "slack_bolt"): "d970999c7c77ca5e93ec8a2773fa0b3db10df63ecce780b5fd52ca038734666a",
-    # 受管发送复用无自动重试的 WebClient，检查 SDK 响应和异常。
+    # 受管发送使用无自动重试的 WebClient，直接检查 SDK 响应和异常。
     ("app.modules.slack.slack", "slack_sdk"): "dcddba8ce09bfdae7f56f6e0b2de30d72478e606ee5d7c097ae1b3894042dc7c",
     # Session 类型使扫描器识别原有的两处 close；未新增发送或会话关闭路径。
     ("app.modules.themoviedb.tmdbv3api.tmdb", "requests"): "6c4ea48dd83616375a48785f9de9f477268f9236029e57b17ca1d2bde538fd4c",

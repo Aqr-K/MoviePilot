@@ -1,6 +1,6 @@
 ---
 name: moviepilot-api
-version: 81
+version: 83
 description: >-
   Use this skill for MoviePilot product operations such as media search, torrent
   search, downloads, subscriptions, library checks, sites, storage, workflows,
@@ -264,6 +264,14 @@ frontmatter allowlist, and the matching gateway contract together.
 
 ## API Surface Scope
 
+Browser device registration at `POST /api/v1/message/webpush/subscribe` and `/unsubscribe`
+is a web-login REST contract, not an additional operation in this skill. The server supplies
+immutable active-account ownership; browsers provide the endpoint and complete keys. An
+explicit logout cancels the local subscription and requests owner-scoped removal. Account
+switches create a new endpoint, and stale browser tabs must not reclaim another account's
+registration. Legacy ownerless records are excluded from personal and management delivery.
+See `docs/webpush.md`; this guidance does not authorize raw HTTP outside the structured gateway.
+
 System widget endpoints under `/api/v1/widget/*` are outside this skill and the Agent tool catalog.
 Context, registration, and owner revocation use the existing main login. Snapshot reads and self
 revocation use a separate, expiring, read-only Bearer; never use it as an ordinary API/MCP login
@@ -329,6 +337,12 @@ is reserved for direct authenticated management clients and is not a callable
 Agent operation. It clears corrupt task state while retaining the history record.
 
 ## Calling Contract
+
+For failed histories with neither a destination path nor a destination snapshot,
+`transfer.history.delete` reports requested destination cleanup as `already_missing`
+and continues deleting the history. Source files are processed only with `deletesrc=true`.
+Durable failures still require terminal-state and settlement-revision checks; never
+delete task rows or settlement receipts directly.
 
 MCP operation and field descriptions are written in Chinese; operation IDs, field names,
 enum values, and request shapes retain their exact documented spelling. The compact schema
