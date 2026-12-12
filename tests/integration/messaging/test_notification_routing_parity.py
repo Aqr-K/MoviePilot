@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from app.application.messaging.message import MessageQueueClient, MessageQueueManager
 from app.chain._messaging import MessageProcessingMixin, NotificationMixin
 from app.modules.apppush import AppPushModule
 from app.modules.discord import DiscordModule
@@ -282,6 +283,50 @@ def test_apppush_receives_business_notifications_through_real_routing(
     assert all(call.args[2] == "messages" for call in requests.call_args_list)
     assert message.targets is None
     assert message.notification_route_scope is None
+
+
+@pytest.mark.parametrize("mode", ["sync", "async", "strict"])
+def test_all_dispatch_paths_preserve_each_target_of_partial_delivery(monkeypatch, mode):
+    """
+    普通队列和严格派发都保留成功账号与部分失败账号，严格路径报告未完全投递。
+    """
+    alice, bob = "a" * 32, "b" * 32
+    monkeypatch.setattr("app.chain._messaging.get_notification_switch", lambda _mtype: "all")
+    chain = _NotificationHarness(_NotificationSettingsRepository({
+        "alice": {"apppush": alice}, "bob": {"apppush": bob},
+    }))
+    module = AppPushModule()
+    module._channel = NotificationChannel.AppPush
+    config = NotificationConf(id="app", name="app", type="apppush", enabled=True,
+                              switchs=[MessageType.Download.value])
+    monkeypatch.setattr(module, "get_configs", lambda: {config.name: config})
+    monkeypatch.setattr(module, "get_config", lambda _: config)
+    submit = Mock(side_effect=[{"total": 1, "accepted": 1}, {"total": 2, "accepted": 1}])
+    monkeypatch.setattr(module, "_request", submit)
+    outcomes = []
+
+    def dispatch(_method, *, message, **_kwargs):
+        """
+        从真实队列发送边界或严格入口进入宿主适配器。
+        """
+        module.post_message(message)
+        outcomes.extend((result.target_id, result.status) for result in message.collect_delivery_results())
+
+    queue = object.__new__(MessageQueueManager)
+    queue.schedule_periods = []
+    chain.messagequeue = MessageQueueClient(queue, dispatch)
+    chain.run_module_strict = dispatch
+    message = Message(channel=NotificationChannel.AppPush, mtype=MessageType.Download, text="仅正文", save_history=False)
+    if mode == "strict":
+        with pytest.raises(RuntimeError, match="部分通知投递尚未确认"):
+            chain.post_message_strict(message, event_key="download:fixture")
+    elif mode == "async":
+        asyncio.run(chain.async_post_message(message))
+    else:
+        chain.post_message(message)
+
+    assert [call.args[3]["owner"] for call in submit.call_args_list] == [alice, bob]
+    assert outcomes == [(alice, "confirmed"), (bob, "unknown")]
 
 
 @pytest.mark.parametrize(
